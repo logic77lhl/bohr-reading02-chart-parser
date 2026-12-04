@@ -149,6 +149,15 @@ def make_reading(analysis: Dict[str, Any]) -> Dict[str, Any]:
             "evidence": f"table path={t.get('path')}",
             "confidence": 0.95,
         })
+        for col, st in list((t.get("column_stats") or {}).items())[:10]:
+            unit = (t.get("units") or {}).get(col, "")
+            cr["direct_readable"].append({
+                "text": (f"{t.get('path')} 的 {col}：n={st.get('n')}，"
+                         f"min={fmt_num(st.get('min'))}，max={fmt_num(st.get('max'))}，"
+                         f"mean={fmt_num(st.get('mean'))} {unit}".strip()),
+                "evidence": f"table={t.get('path')} column={col}",
+                "confidence": 0.95,
+            })
     # default cannot_determine
     if not cr["cannot_determine"]:
         cr["cannot_determine"].append({

@@ -322,6 +322,8 @@ $PY "$SKILL_DIR"/scripts/validate.py /app/output/result.json --case /input/case.
 | `references/edge-cases.md` | 异常处置清单 |
 | `examples/minimal-example.md` | 最小调用示例（示例输出明确标注） |
 | `examples/selftest-report.md` | 合成图回归结果（示例，不是平台得分） |
+| `examples/benchmark.md` | 合成图已知真值基准：误差表、误差来源、与基础 Agent 的能力差异 |
+| `examples/ab-protocol.md` | 可复用 A/B 对照协议与评分表模板 |
 | `README.md` | 安装、依赖、快速开始、精度、限制 |
 
 ---

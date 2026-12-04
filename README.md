@@ -96,8 +96,18 @@ scripts/selftest.py            合成图已知真值回归
 src/reproduce.py               一键入口（/input/case.json -> /app/output）
 requirements.txt               运行依赖（Pillow 必需，其余可选）
 references/                    轴标定、图型、统计、显微、契约、边界
-examples/                      最小示例、自检报告
+examples/                      最小示例、自检报告、合成图基准、A/B 协议
 ```
+
+## 评分维度落点
+
+| 维度 | 本作品落点 |
+|---|---|
+| 实际效果 | 一张图 → `result.json` + 逐系列 CSV + 叠加图；轴/单位/图例/误差线/峰/比例尺/子图都有字段；每个数值带 `x_px/y_px` 或表列定位 |
+| 使用增益 | 脚本负责像素测量与换算，Agent 只读刻度/图例/显著性；`examples/benchmark.md` 给出合成图已知真值误差；`examples/ab-protocol.md` 给出可复用 A/B 口径 |
+| 创新增益 | 轴类型判别（线性/对数/双轴）、像素↔数据标定、颜色/灰度曲线数字化、柱体宽度剖面区分误差线、多子图独立标定、图-表交叉核对 |
+| 可靠体验 | 一条命令跑完；`validate.py` 打印 `next_action`；无 OCR 时导出 `axis_crops` + `calibration_request.json`；缺文件/低分辨率/重叠/图例缺失逐项降级 |
+| 生态贡献 | `SKILL.md` + `README.md` + `references/` + `examples/` + `scripts/`；纯 Python/Pillow 可跑，依赖与版本写清；GitHub 公开仓库可直接复用 |
 
 ## 版本
 

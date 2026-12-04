@@ -195,7 +195,7 @@ def fill_contract(case: Dict[str, Any], analysis: Dict[str, Any]) -> Dict[str, A
     result: Dict[str, Any] = {}
     for f in fields:
         name = f["name"]
-        result[name] = map_field(name, analysis)
+        result[name] = map_field(name, analysis, f.get("description", ""))
     return result
 
 
@@ -203,8 +203,52 @@ def _norm(name: str) -> str:
     return re.sub(r"[\s_\-/()（）:：.]+", "", str(name).lower())
 
 
-def map_field(name: str, analysis: Dict[str, Any]) -> Any:
+def _norm_col(name: str) -> str:
+    """Normalize a table column: drop units in brackets and punctuation."""
+    s = re.sub(r"[\(\[\{][^\)\]\}]*[\)\]\}]", "", str(name))
+    return _norm(s)
+
+
+def _table_column_match(name: str, description: str, analysis: Dict[str, Any]) -> Optional[Any]:
+    """If the contract field names a table column, return that column with units/evidence."""
+    tables = (analysis.get("chart_reading", {}) or {}).get("tables", []) or []
+    if not tables:
+        return None
+    n = _norm_col(name)
+    d = _norm_col(description)
+    hits = []
+    for t in tables:
+        if not isinstance(t, dict):
+            continue
+        for col in t.get("columns", []) or []:
+            nc = _norm_col(col)
+            if not nc:
+                continue
+            if nc == n or (len(n) >= 3 and (n in nc or nc in n)):
+                hits.append((t, col))
+            elif d and (nc in d or d in nc) and len(nc) >= 3:
+                hits.append((t, col))
+    if not hits:
+        return None
+    out = []
+    for t, col in hits[:5]:
+        rows = t.get("rows", []) or []
+        vals = [r.get(col) for r in rows if isinstance(r, dict)]
+        out.append({
+            "column": col,
+            "unit": (t.get("units", {}) or {}).get(col, "unknown"),
+            "values": vals,
+            "n": len(vals),
+            "table": t.get("path"),
+            "evidence": f"table={t.get('path')} column={col}",
+            "confidence": 0.9,
+        })
+    return out[0] if len(out) == 1 else out
+
+
+def map_field(name: str, analysis: Dict[str, Any], description: str = "") -> Any:
     n = _norm(name)
+    hint = _norm(name + " " + description)
     cr = analysis.get("chart_reading", {}) or {}
     # direct ids
     if n in ("caseid", "id", "figureid", "chartid", "sampleid"):
@@ -333,6 +377,10 @@ def map_field(name: str, analysis: Dict[str, Any]) -> Any:
         return analysis.get("uncertainty", [])
     if any(k in zh for k in ("状态", "运行")):
         return analysis.get("status", "partial")
+    # 2) if the field names a table column, return the original table values
+    col_match = _table_column_match(name, description, analysis)
+    if col_match is not None:
+        return col_match
     # unknown: give a structured, evidence-bearing summary instead of null
     return {
         "value": "not_reported",
