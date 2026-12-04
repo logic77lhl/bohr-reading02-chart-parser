@@ -1,0 +1,104 @@
+# scientific-chart-parser — 科研图表解析 Skill
+
+把论文里的一张原图（折线/散点/柱/箱线/光谱/显微/多子图）连同配套原表，
+读成**带单位、误差范围、像素证据和来源定位**的结构化数据。
+
+- 脚本量像素：轴线、刻度、曲线、柱、误差线、峰、比例尺；
+- Agent 读语义：刻度数字、线性/对数/双轴、图例文字、显著性；
+- 每个数值都能指回 `x_px/y_px` 和叠加自查图。
+
+## 为什么不是"让多模态模型直接读图"
+
+多模态模型能说对趋势，但报出的数值经常没有依据。本 Skill 把两件事拆开：
+
+| 谁 | 做什么 | 为什么 |
+|---|---|---|
+| 脚本 | 像素测量、标定换算、逐列扫描、叠加图 | 可复现、可回查 |
+| Agent | 读刻度/图例/显著性、写解释 | 文字与语义识别 |
+
+**脚本不猜数值，Agent 不编像素。**
+
+## 快速开始
+
+```bash
+export SKILL_DIR=/skills/weekly-skill
+PY=$(command -v python3 || command -v python)
+
+# 一个案例：/input/case.json -> /app/output/result.json + CSV + overlay
+$PY "$SKILL_DIR"/scripts/pipeline.py \
+  --case /input/case.json --work /app/work --out /app/output
+
+# 自检
+$PY "$SKILL_DIR"/scripts/validate.py /app/output/result.json --case /input/case.json
+```
+
+单图调试：
+
+```bash
+$PY "$SKILL_DIR"/scripts/pipeline.py --image fig.png --out /tmp/chart-out --work /tmp/chart-work
+```
+
+## 输出
+
+```
+/app/output/
+  result.json              # 契约字段 + chart_reading + sources + uncertainty + changes
+  report.md                # 人读报告
+  data/panel-a-*.csv       # 逐系列数据：x,y,y_unc,x_px,y_px
+  data/panel-a-bars.csv    # 柱/误差线
+  data/panel-a-peaks.csv   # 峰位/峰强/FWHM
+  data/panel-a-objects.csv # 显微目标尺寸
+  figures/panel-a-overlay.png
+```
+
+`result.json` 顶层包含 `output_contract` 的每个字段（字段名一字不差），
+以及 `case_id`、`status`、`sources`、`uncertainty`、`changes`、`artifacts`。
+
+## 精度与误差口径
+
+- y 不确定度 = 半像素 + 同列像素散布，换算到数据单位，写入 `y_unc`。
+- 对数轴在 log10 空间插值，不确定度报 `dex`。
+- 柱高误差来自柱顶线宽；误差线单独报 `lower/upper`，不把端点当柱高。
+- 峰位 = 峰顶像素 ± 半像素；FWHM 用半高。
+- 比例尺 = 标注值 / 线段像素长，误差 ±1 px。
+
+**不报超出图像分辨率的精度**：线宽 3 px 的曲线，不要报 0.001 的数据单位。
+
+## 依赖
+
+- 必需：Python 3.9+、Pillow。
+- 推荐：numpy、scipy（峰检测）、pandas + openpyxl（Excel）、pytesseract + tesseract（刻度 OCR）。
+- 全部可选依赖都有降级：无 numpy 用纯 Python；无 scipy 用局部极大；无 pandas 用 csv；无 OCR 让 Agent 读 `axis_crops`。
+- 无网络、无外部 API、无作者个人路径。
+
+## 已知限制
+
+- 只处理栅格图/渲染页；不解析矢量 PDF 内嵌数据。
+- 曲线重叠只取最上层；不硬拆。
+- 图宽 < 300 px 时半像素误差会超过有效位，标 `partial`。
+- 刻度 OCR 不可用时，需要 Agent 读 `axis_crops` 并写 `calib_override.json`。
+- 不做物质组成/疾病诊断/因果推断；这些写 `cannot_determine` 或引用原文。
+- 表格与图冲突时以原表数值优先，冲突写 `uncertainty`。
+
+## 目录
+
+```
+SKILL.md                       Agent 调用说明（评分主文档）
+README.md                      本文件
+scripts/pipeline.py            入口：case.json -> 面板/标定/取数/契约/result.json
+scripts/chart_core.py          图像 IO、轴线/刻度、面板切分、标定、叠加图
+scripts/digitize.py            曲线/散点/柱/箱/误差线/峰/比例尺
+scripts/tables.py              CSV/TSV/XLSX/JSON 表格
+scripts/contract.py            output_contract 解析与字段映射
+scripts/interpret.py           趋势/统计/峰/显微/三类陈述
+scripts/validate.py            交付前自检
+scripts/selftest.py            合成图已知真值回归
+src/reproduce.py               一键入口（/input/case.json -> /app/output）
+requirements.txt               运行依赖（Pillow 必需，其余可选）
+references/                    轴标定、图型、统计、显微、契约、边界
+examples/                      最小示例、自检报告
+```
+
+## 版本
+
+Skill 1.0.0。`scripts/*.py` 内 `__version__` 与本文一致。
