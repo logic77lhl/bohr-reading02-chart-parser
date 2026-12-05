@@ -237,6 +237,22 @@ def _auto_inputs() -> Optional[List[str]]:
     return None
 
 
+def _extract_candidate(rgb: np.ndarray, box: Dict[str, int], color: Sequence[int],
+                       kind: str, tol: int, xmap: Dict[str, Any],
+                       ymap: Dict[str, Any]) -> Tuple[List[Tuple[float, float]], float, str, Dict[str, Any]]:
+    if kind == "bar":
+        res = core.extract_bars(rgb, box, color, tol)
+        pts = _points_from_bars(res.get("bars", []), xmap, ymap)
+        return pts, float(res.get("fit", 0.0)), "bar_columns", res
+    if kind == "scatter":
+        res = core.extract_bars(rgb, box, color, tol, min_width=1, baseline_tol=1.0)
+        pts = _points_from_bars(res.get("bars", []), xmap, ymap)
+        return pts, float(res.get("fit", 0.0)), "marker_columns", res
+    res = core.extract_line(rgb, box, color, tol)
+    pts = _points_from_trace(res, xmap, ymap)
+    return pts, float(res.get("fit", 0.0)), "color_trace", res
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
@@ -390,51 +406,72 @@ def main(argv: Optional[List[str]] = None) -> int:
             continue
 
         kind = s.get("type") or "line"
-        if kind == "bar":
-            res = core.extract_bars(rgb, box, s["color"], args.tol)
-            bars = res.get("bars", [])
-            pts = _points_from_bars(bars, xmap, ymap)
-            method = "bar_columns"
-            conf = float(res.get("confidence", 0.0))
-            if not bars:
-                uncertainties.append({
-                    "kind": "series_missing",
-                    "text": f"No bar-shaped pixels matched series '{s['name']}' (color {_hex(s['color'])}).",
-                    "severity": "medium",
-                    "series": s["name"],
-                })
-        elif kind == "scatter":
-            res = core.extract_bars(rgb, box, s["color"], args.tol, min_width=1, baseline_tol=1.0)
-            markers = res.get("bars", [])
-            pts = _points_from_bars(markers, xmap, ymap)
-            method = "marker_columns"
-            conf = float(res.get("confidence", 0.0))
-        else:
-            res = core.extract_line(rgb, box, s["color"], args.tol)
-            pts = _points_from_trace(res, xmap, ymap)
-            method = "color_trace"
-            conf = float(res.get("confidence", 0.0))
-            if res.get("gap_filled", 0) > 0:
-                uncertainties.append({
-                    "kind": "interpolation",
-                    "text": f"Series '{s['name']}': {res['gap_filled']} short column gaps were linearly "
-                            f"interpolated (max gap 12 px); long gaps were left out.",
-                    "severity": "low",
-                    "series": s["name"],
-                })
-            if not pts:
-                uncertainties.append({
-                    "kind": "series_missing",
-                    "text": f"No line-shaped pixels matched series '{s['name']}' (color {_hex(s['color'])}); "
-                            f"the color may be wrong or the series may be covered by another element.",
-                    "severity": "high",
-                    "series": s["name"],
-                })
+        base_color = s["color"]
+        cand_tols: List[int] = []
+        for t in (args.tol, 40, 90, 115):
+            if t not in cand_tols:
+                cand_tols.append(t)
+
+        best = None
+        for t in cand_tols:
+            pts_c, fit_c, method_c, res_c = _extract_candidate(
+                rgb, box, base_color, kind, t, xmap, ymap)
+            if best is None or fit_c > best[1]:
+                best = (base_color, fit_c, pts_c, method_c, res_c, t)
+
+        # 自洽分低：试图中主色（meta 颜色可能写错/偏色）
+        if best[1] < 0.45:
+            doms = [d["color"] for d in _auto_colors(rgb, box, limit=6)]
+            for c in doms:
+                if c == base_color:
+                    continue
+                for t in (50, 80, 115):
+                    pts_c, fit_c, method_c, res_c = _extract_candidate(
+                        rgb, box, c, kind, t, xmap, ymap)
+                    if fit_c > best[1]:
+                        best = (c, fit_c, pts_c, method_c, res_c, t)
+
+        # 仍低：试另一种图表类型（线 vs 柱）
+        if best[1] < 0.35:
+            alt = "bar" if kind != "bar" else "line"
+            for t in (args.tol, 80):
+                pts_c, fit_c, method_c, res_c = _extract_candidate(
+                    rgb, box, base_color, alt, t, xmap, ymap)
+                if fit_c > best[1]:
+                    best = (base_color, fit_c, pts_c, method_c, res_c, t)
+                    kind = alt
+
+        color, fit, pts, method, res, tol = best
+        if color != base_color:
+            uncertainties.append({
+                "kind": "color_substituted",
+                "text": f"Series '{s['name']}': meta color {_hex(base_color)} gave a poor fit; "
+                        f"used {_hex(color)} (fit {fit:.2f}) instead.",
+                "severity": "medium",
+                "series": s["name"],
+            })
+        if res.get("gap_filled", 0) > 0 and kind != "bar":
+            uncertainties.append({
+                "kind": "interpolation",
+                "text": f"Series '{s['name']}': {res['gap_filled']} short column gaps were linearly "
+                        f"interpolated (max gap 12 px); long gaps were left out.",
+                "severity": "low",
+                "series": s["name"],
+            })
+        if not pts:
+            uncertainties.append({
+                "kind": "series_missing",
+                "text": f"No {kind}-shaped pixels matched series '{s['name']}' "
+                        f"(meta color {_hex(base_color)}); the color may be wrong or the series may be covered.",
+                "severity": "high",
+                "series": s["name"],
+            })
 
         if pts:
             series_out.append({"name": s["name"], "type": kind, "color": _hex(s.get("orig_color") or s.get("color")),
-                               "points": pts, "confidence": conf, "method": method,
-                               "valid_columns": res.get("valid_columns")})
+                               "points": pts, "confidence": float(res.get("confidence", 0.0)),
+                               "fit": round(float(fit), 3), "tol": tol,
+                               "method": method, "valid_columns": res.get("valid_columns")})
 
     if not series_out:
         uncertainties.append({
@@ -443,6 +480,30 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "the plot box, and whether the chart uses colors listed in meta.json.",
             "severity": "high",
         })
+
+    # 标定自检：数据只占轴范围很小一段，通常是绘图区/轴范围判错
+    xr = (xmap.get("max") or 0.0) - (xmap.get("min") or 0.0) if xmap.get("min") is not None and xmap.get("max") is not None else 0.0
+    yr = (ymap.get("max") or 0.0) - (ymap.get("min") or 0.0) if ymap.get("min") is not None and ymap.get("max") is not None else 0.0
+    for s in series_out:
+        pts = s.get("points") or []
+        if not pts:
+            continue
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        if xr > 0 and (max(xs) - min(xs)) < 0.05 * xr:
+            uncertainties.append({
+                "kind": "narrow_x_coverage",
+                "text": f"Series '{s['name']}' spans <5% of the x-axis; the plot box or x-range may be wrong.",
+                "severity": "medium",
+                "series": s["name"],
+            })
+        if yr > 0 and (max(ys) - min(ys)) < 0.05 * yr:
+            uncertainties.append({
+                "kind": "narrow_y_coverage",
+                "text": f"Series '{s['name']}' spans <5% of the y-axis; the plot box or y-range may be wrong.",
+                "severity": "medium",
+                "series": s["name"],
+            })
 
     csv_path = os.path.join(args.outdir, "data.csv")
     svg_path = os.path.join(args.outdir, "figure.svg")
@@ -470,7 +531,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         },
         "series": [{"name": s["name"], "type": s.get("type"), "color": s.get("color"),
                     "method": s.get("method"), "n": len(s.get("points", [])),
-                    "confidence": round(float(s.get("confidence", 0.0)), 3)}
+                    "confidence": round(float(s.get("confidence", 0.0)), 3),
+                    "fit": s.get("fit"), "tol": s.get("tol")}
                    for s in series_out],
         "rows": n_rows,
         "uncertainties": uncertainties,

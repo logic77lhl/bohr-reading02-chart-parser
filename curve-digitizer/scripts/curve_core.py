@@ -889,8 +889,24 @@ def extract_line(rgb: np.ndarray, box: Dict[str, int], color: Sequence[int], tol
         if np.isfinite(v):
             pts.append({"x_px": x0 + col, "y_px": y0 + float(v)})
     conf = min(1.0, frac * 1.25)
+    band = max(2, (int(np.median([t for t in thick if t])) if any(thick) else 2) + 2)
+    total = int(mask.sum())
+    covered = 0
+    for col in range(w):
+        v = filled[col]
+        if not np.isfinite(v):
+            continue
+        lo = max(0, int(round(v)) - band)
+        hi = min(h - 1, int(round(v)) + band)
+        covered += int(mask[lo:hi + 1, col].sum())
+    coverage = covered / total if total else 0.0
+    precision = valid / max(1, valid + max(0, gap_filled))
+    fit = 2 * coverage * precision / (coverage + precision) if (coverage + precision) > 0 else 0.0
     return {"points": pts, "confidence": conf, "valid_columns": valid,
-            "gap_filled": max(0, gap_filled), "thickness_median": int(np.median([t for t in thick if t])) if any(thick) else 0}
+            "gap_filled": max(0, gap_filled),
+            "thickness_median": int(np.median([t for t in thick if t])) if any(thick) else 0,
+            "fit": round(fit, 4), "coverage": round(coverage, 4),
+            "precision": round(precision, 4)}
 
 
 def _median_filter(arr: np.ndarray, window: int) -> np.ndarray:
@@ -934,6 +950,7 @@ def extract_bars(rgb: np.ndarray, box: Dict[str, int], color: Sequence[int], tol
             groups.append([item])
 
     bars = []
+    covered = 0
     for g in groups:
         if len(g) < min_width:
             continue
@@ -943,10 +960,15 @@ def extract_bars(rgb: np.ndarray, box: Dict[str, int], color: Sequence[int], tol
         # 图例色块通常悬空；真实竖棒从基线起
         if baseline_tol < 1.0 and bottom < (h - 1) - baseline_tol * h:
             continue
+        for col, t_, b_ in g:
+            covered += int(mask[t_:b_ + 1, col].sum())
         bars.append({"col": c, "x_px": x0 + c, "top_px": y0 + top,
                      "base_px": y0 + bottom, "width_px": len(g)})
     conf = min(1.0, len(bars) / 3.0) if bars else 0.0
-    return {"bars": bars, "confidence": conf}
+    total = int(mask.sum())
+    coverage = covered / total if total else 0.0
+    return {"bars": bars, "confidence": conf, "fit": round(coverage, 4),
+            "coverage": round(coverage, 4)}
 
 
 # ------------------------------------------------------------------ svg

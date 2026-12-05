@@ -38,6 +38,15 @@ python scripts/validate.py /app/output
 - `figure.svg` 含 `<text>`，不含 `<image>` / `data:image`；
 - `result.json` 能解析，`status` 在枚举内。
 
+可选：看本地自检分（不是平台分）：
+
+```bash
+python scripts/score_proxy.py /app/output
+```
+
+它会给出 `contract / extraction / coverage / calibration / sanity` 五项明细；
+如果 `extraction` 很低，优先查颜色/容差/绘图区；如果 `contract` 低，查文件与 SVG。
+
 ## 4. 某系列为空 / 置信度低时
 
 看 `/app/output/diagnostics.json` 里的 `series`、`confidence`、`uncertainties`，然后：
