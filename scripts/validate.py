@@ -60,7 +60,27 @@ def validate(result_path: str, case_path: Optional[str] = None,
                 # null is allowed only if the contract says nullable; default no
                 warnings.append({"code": "null_contract_field", "detail": name})
 
-    # 3. CSV existence and row count
+    # 3. contract-specific structures (v2 cases)
+    if "status" in result and result.get("status") not in (
+            "answered", "partial", "insufficient_evidence", "input_error"):
+        issues.append({"code": "bad_contract_status", "detail": str(result.get("status"))})
+    if "claims" in result:
+        claims = result.get("claims")
+        if not isinstance(claims, list) or not claims:
+            issues.append({"code": "empty_claims", "detail": "claims must be a non-empty list"})
+        else:
+            for i, c in enumerate(claims[:50]):
+                if not isinstance(c, dict):
+                    issues.append({"code": "bad_claim", "detail": f"claims[{i}] is not an object"})
+                    continue
+                for k in ("kind", "evidence", "source_id", "location"):
+                    if not c.get(k):
+                        warnings.append({"code": "claim_missing_field",
+                                         "detail": f"claims[{i}] missing {k}"})
+    if "result" in result and not isinstance(result.get("result"), dict):
+        issues.append({"code": "bad_result_field", "detail": "result must be an object"})
+
+    # 4. CSV existence and row count
     series = (result.get("chart_reading", {}) or {}).get("series", [])
     if not series and isinstance(result.get("series"), list):
         series = result["series"]
@@ -92,10 +112,11 @@ def validate(result_path: str, case_path: Optional[str] = None,
 
     # 5. status / uncertainty
     status = result.get("status")
-    if status not in ("ok", "success", "partial", "blocked", "failed", "unanswerable"):
+    if status not in ("ok", "success", "partial", "blocked", "failed", "unanswerable",
+                      "answered", "insufficient_evidence", "input_error"):
         issues.append({"code": "bad_status", "detail": str(status)})
-    if status not in ("ok", "success"):
-        unc = result.get("uncertainty", [])
+    if status not in ("ok", "success", "answered"):
+        unc = result.get("uncertainty", []) or result.get("uncertainties", [])
         if not unc:
             issues.append({"code": "status_without_uncertainty",
                            "detail": f"status={status} 但 uncertainty 为空"})

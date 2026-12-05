@@ -109,6 +109,28 @@ examples/                      最小示例、自检报告、合成图基准、A
 | 可靠体验 | 一条命令跑完；`validate.py` 打印 `next_action`；无 OCR 时导出 `axis_crops` + `calibration_request.json`；缺文件/低分辨率/重叠/图例缺失逐项降级 |
 | 生态贡献 | `SKILL.md` + `README.md` + `references/` + `examples/` + `scripts/`；纯 Python/Pillow 可跑，依赖与版本写清；GitHub 公开仓库可直接复用 |
 
+## 实际案例契约（v2）
+
+平台固定案例的 `output_contract` 通常是：
+
+```json
+{
+  "case_id": "原样保留",
+  "status": "answered|partial|insufficient_evidence|input_error",
+  "result": "题目主结果",
+  "claims": "每条关键结论附 kind、evidence、source_id、location",
+  "uncertainties": "未报告、无法判断、冲突和人工复核项"
+}
+```
+
+本 Skill 会：
+
+- 从 `organizer_supplied_scope` 读取必做图片与必做原表 ID；
+- 从 `material.json` 递归解析全部字面表（`columns/rows`、`header/data`、markdown 表）；
+- 把照片/示意图中无可定量对象的部分标为 `not_applicable`，不硬拟合曲线；
+- 输出 `claims[]`（含 `source_id`/`location`/`quote`）与 `uncertainties[]`；
+- 用 `status` 的四个契约值，而不是内部的 `ok/failed`。
+
 ## 版本
 
 Skill 1.0.0。`scripts/*.py` 内 `__version__` 与本文一致。

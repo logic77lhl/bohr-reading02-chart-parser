@@ -76,7 +76,12 @@ def _read_text(path: str) -> Optional[str]:
     return None
 
 
-def _coerce(s: str) -> Any:
+def _coerce(s: Any) -> Any:
+    if isinstance(s, (int, float)) and not isinstance(s, bool):
+        return s
+    if s is None:
+        return ""
+    s = str(s)
     if s == "":
         return ""
     s2 = s.replace(",", "") if re.match(r"^[-−+]?\d{1,3}(,\d{3})+(\.\d+)?$", s) else s
@@ -220,3 +225,134 @@ def crosscheck_series(series: Sequence[Dict[str, Any]], table: Dict[str, Any],
              "n_checked": len(diffs), "n_over_tol": len(bad),
              "max_rel_diff": max((d["rel_diff"] for d in diffs), default=0.0),
              "examples": diffs[:5], "over_tol_examples": bad[:5]}]
+
+# ---------------------------------------------------------------- material.json
+_TABLE_ID_RE = re.compile(r"\b([A-Za-z]{1,4}\d{1,6}[-_]P\d{1,6})\b")
+
+
+def _split_md_row(line: str) -> list:
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        s = s[:-1]
+    return [c.strip() for c in s.split("|")]
+
+
+def parse_markdown_table(text: str) -> Optional[Dict[str, Any]]:
+    """Parse the first markdown table in text; return columns/rows or None."""
+    lines = [ln.rstrip() for ln in str(text).splitlines()]
+    for i in range(len(lines) - 1):
+        if "|" not in lines[i] or "|" not in lines[i + 1]:
+            continue
+        sep = lines[i + 1].strip()
+        if not re.match(r"^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$", sep):
+            continue
+        header = _split_md_row(lines[i])
+        rows = []
+        for ln in lines[i + 2:]:
+            if "|" not in ln:
+                break
+            cells = _split_md_row(ln)
+            if len(cells) < len(header):
+                cells += [""] * (len(header) - len(cells))
+            rows.append({header[j]: _coerce(cells[j]) for j in range(len(header))})
+        return {"columns": header, "rows": rows}
+    return None
+
+
+def _table_from_dict(d: Dict[str, Any], path: str) -> Optional[Dict[str, Any]]:
+    cols = d.get("columns") or d.get("header") or d.get("headers")
+    rows = d.get("rows") or d.get("data") or d.get("cells") or d.get("body")
+    caption = d.get("caption") or d.get("title") or d.get("description") or ""
+    sid = d.get("source_id") or d.get("table_id") or d.get("id") or d.get("label")
+    if not sid:
+        m = _TABLE_ID_RE.search(str(caption))
+        if m:
+            sid = m.group(1)
+    if isinstance(cols, str) and isinstance(rows, list):
+        cols = [c.strip() for c in re.split(r"[,;\t]", cols) if c.strip()]
+    if isinstance(rows, list) and rows and isinstance(rows[0], dict) and not cols:
+        cols = list(rows[0].keys())
+    if isinstance(cols, list) and isinstance(rows, list):
+        norm_rows = []
+        for r in rows:
+            if isinstance(r, dict):
+                norm_rows.append({str(k): v for k, v in r.items()})
+            elif isinstance(r, list):
+                norm_rows.append({str(cols[j]) if j < len(cols) else f"col{j+1}": _coerce(v)
+                                  for j, v in enumerate(r)})
+        if norm_rows:
+            return {"path": path, "source_id": str(sid) if sid else "",
+                    "caption": str(caption), "columns": [str(c) for c in cols],
+                    "rows": norm_rows, "units": extract_units([str(c) for c in cols]),
+                    "format": "json", "notes": []}
+    # markdown table inside a text field
+    for key in ("content", "text", "markdown", "raw", "table"):
+        if isinstance(d.get(key), str):
+            md = parse_markdown_table(d[key])
+            if md:
+                return {"path": path, "source_id": str(sid) if sid else "",
+                        "caption": str(caption), "columns": md["columns"],
+                        "rows": md["rows"], "units": extract_units(md["columns"]),
+                        "format": "markdown", "notes": []}
+    return None
+
+
+def extract_tables_from_obj(obj: Any, path: str = "material.json",
+                            max_tables: int = 100) -> List[Dict[str, Any]]:
+    """Recursively find literal tables in material.json / case.json.
+
+    Accepts rows+columns dicts, lists of row dicts, and markdown tables inside
+    text fields. Returns tables compatible with summarize_table().
+    """
+    out: List[Dict[str, Any]] = []
+    seen = set()
+
+    def add(t: Optional[Dict[str, Any]]):
+        if not t or len(out) >= max_tables:
+            return
+        key = (t.get("source_id"), t.get("caption"), tuple(t.get("columns", [])))
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(t)
+
+    def walk(node: Any, depth: int = 0):
+        if depth > 8 or len(out) >= max_tables:
+            return
+        if isinstance(node, dict):
+            t = _table_from_dict(node, path)
+            if t:
+                add(t)
+            for v in node.values():
+                walk(v, depth + 1)
+        elif isinstance(node, list):
+            # a list of dicts with the same keys can be a table, but a list of
+            # table descriptors (source_id/columns/rows) must be recursed into.
+            if node and all(isinstance(x, dict) for x in node[:20]):
+                keys = set(node[0].keys())
+                descriptor_keys = {"rows", "columns", "header", "headers", "data",
+                                   "cells", "body", "source_id", "caption", "table_id"}
+                if keys & descriptor_keys:
+                    for v in node:
+                        walk(v, depth + 1)
+                    return
+                if len(keys) >= 2 and all(set(x.keys()) == keys for x in node[:20]):
+                    add({"path": path, "source_id": "", "caption": "",
+                         "columns": list(node[0].keys()), "rows": node,
+                         "units": extract_units(list(node[0].keys())),
+                         "format": "json-list", "notes": []})
+                    return
+            for v in node:
+                walk(v, depth + 1)
+        elif isinstance(node, str):
+            md = parse_markdown_table(node)
+            if md:
+                add({"path": path, "source_id": "", "caption": "",
+                     "columns": md["columns"], "rows": md["rows"],
+                     "units": extract_units(md["columns"]),
+                     "format": "markdown", "notes": []})
+
+    walk(obj)
+    return out

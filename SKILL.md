@@ -371,3 +371,63 @@ $PY "$SKILL_DIR"/scripts/pipeline.py --case /input/case.json --work /app/work --
 ```
 
 完整调用与字段说明见 `examples/minimal-example.md`。
+
+---
+
+## 13. 实际案例契约（v2，优先遵守）
+
+平台固定案例的 `output_contract` 通常是：
+
+```json
+{
+  "case_id": "原样保留",
+  "status": "answered|partial|insufficient_evidence|input_error",
+  "result": "题目主结果，结构化字段按题目任务卡",
+  "claims": "每条关键结论附 kind、evidence、source_id、location",
+  "uncertainties": "未报告、无法判断、冲突和人工复核项"
+}
+```
+
+对应写法：
+
+| 字段 | 必须包含 | 本 Skill 的来源 |
+|---|---|---|
+| `case_id` | 原样 | `case.json` |
+| `status` | `answered` / `partial` / `insufficient_evidence` / `input_error` | 由运行状态映射；**不要写 `ok`** |
+| `result` | `case_id`、`task_instruction`、`source`、`scope`、`images`、`tables`、`chart_reading`、`summary` | `_build_result()` |
+| `claims` | 每条含 `kind`、`text`、`evidence`、`source_id`、`location`、`quote`、`confidence` | `_claims()` |
+| `uncertainties` | 每条含 `item`、`kind`、`why`、`need` | `_uncertainties()` |
+
+### 13.1 `material.json` 与原表
+
+- `organizer_supplied_scope.required_actual_image_files` 列出必做图片；
+- `organizer_supplied_scope.required_literal_source_table_ids` 列出必做原表（如 `C01-P003`）；
+- 原表通常在 `material.json`，不是 CSV；`tables.extract_tables_from_obj()` 会递归找 `columns/rows`、`header/data`、markdown 表；
+- 每个表必须有 `source_id`（原表 ID），`result.tables[]` 保留全部行（最多 10000 行）；
+- `scope.covered_tables` / `missing_tables` 明确列出覆盖与缺口。
+
+### 13.2 照片/示意图
+
+- 照片、剖视示意、流程图没有坐标轴/刻度/比例尺/数据对象时，`result.images[].quantitative=false`、`type="photo_or_schematic"`，并写入 `scope.not_applicable`；
+- **不要**从照片里硬拟合曲线/峰/坐标轴；这属于编造数据；
+- 只有存在规则刻度、比例尺、柱/线/峰等数据对象时，才走取数流程；
+- 照片/示意图的结论只能写“图中可见的结构/相对位置”，不能写数值尺寸。
+
+### 13.3 `claims` 的 `source_id` 与 `location`
+
+- 图：`source_id` = 图片文件名（如 `C01-fig1.png`）；`location` = `panel a / x_px=… / y_px=…` 或 `whole image`；
+- 表：`source_id` = 原表 ID（如 `C01-P003`）；`location` = `table C01-P003, header+rows` 或具体行列；
+- 无法判断：`kind="cannot_determine"`，`source_id` 指向相关图/表，`location` 写缺什么；
+- 不适用：`kind="not_applicable"`，`source_id` 指向照片/示意图。
+
+### 13.4 状态判定
+
+| 情况 | `status` |
+|---|---|
+| 所有 required 图片/原表都覆盖，且至少有一个定量结果或全部不适用 | `answered` |
+| 部分 required 图片/表缺失，或标定低置信、只完成一部分 | `partial` |
+| 材料存在但读不出（无刻度、图损坏、表不可解析） | `insufficient_evidence` |
+| `case.json`/材料缺失或格式错误，无法开始 | `input_error` |
+
+`status != answered` 时，`uncertainties` 必须非空。
+

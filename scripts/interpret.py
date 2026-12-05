@@ -89,6 +89,7 @@ def make_reading(analysis: Dict[str, Any]) -> Dict[str, Any]:
                          f"整体{_zh_mono(t['monotonic'])}。"),
                 "evidence": f"series={s.get('name')}, csv={s.get('csv')}, "
                             f"n={t.get('n')}, x_range={t.get('x_range')}",
+                "source_id": s.get("image") or s.get("csv"),
                 "confidence": 0.9 if t.get("linear_r2", 0) > 0.9 else 0.75,
             })
             if t.get("linear_r2", 0) > 0.95 and abs(t.get("linear_slope", 0)) > 0:
@@ -105,6 +106,7 @@ def make_reading(analysis: Dict[str, Any]) -> Dict[str, Any]:
                      f"峰强 {fmt_num(p.get('y'))}，prominence {fmt_num(p.get('prominence'))}，"
                      f"FWHM {fmt_num(p.get('fwhm')) if p.get('fwhm') is not None else 'not_reported'}。"),
             "evidence": f"peak index={p.get('index')}, panel={p.get('panel')}, x_px={p.get('x_px')}",
+            "source_id": p.get("image") or p.get("panel"),
             "confidence": 0.85,
         })
     # bars / statistics (only records with a group/mean; microscopy has its own list)
@@ -120,6 +122,7 @@ def make_reading(analysis: Dict[str, Any]) -> Dict[str, Any]:
         cr["direct_readable"].append({
             "text": txt.strip(),
             "evidence": st.get("evidence", "statistics"),
+            "source_id": st.get("source_id") or st.get("csv") or st.get("evidence"),
             "confidence": 0.85,
         })
     # scale bar
@@ -129,6 +132,7 @@ def make_reading(analysis: Dict[str, Any]) -> Dict[str, Any]:
             "text": (f"比例尺 {sb.get('label', 'not_reported')} 对应 {fmt_num(sb.get('px_length'))} px，"
                      f"换算 {fmt_num(sb.get('um_per_px'))} μm/px。"),
             "evidence": sb.get("evidence", "scale_bar"),
+            "source_id": sb.get("image") or sb.get("evidence"),
             "confidence": 0.9,
         })
     # microscopy
@@ -139,23 +143,27 @@ def make_reading(analysis: Dict[str, Any]) -> Dict[str, Any]:
                 "text": (f"检出 {len(vals)} 个目标；等效直径 mean={fmt_num(mean(vals))} μm，"
                          f"median={fmt_num(median(vals))} μm，SD={fmt_num(stdev(vals))} μm。"),
                 "evidence": "microscopy objects table",
+                "source_id": (cr.get("microscopy") or [{}])[0].get("image"),
                 "confidence": 0.7,
             })
     # tables
     for t in cr.get("tables", []):
+        sid = t.get("source_id") or t.get("path")
         cr["direct_readable"].append({
-            "text": (f"原表 {t.get('path')}：{t.get('n_rows')} 行，列 {', '.join(t.get('columns', [])[:8])}"
+            "text": (f"原表 {sid}：{t.get('n_rows')} 行，列 {', '.join(t.get('columns', [])[:8])}"
                      + (" ..." if len(t.get("columns", [])) > 8 else "")),
-            "evidence": f"table path={t.get('path')}",
+            "evidence": f"table={sid} path={t.get('path')}",
+            "source_id": sid,
             "confidence": 0.95,
         })
         for col, st in list((t.get("column_stats") or {}).items())[:10]:
             unit = (t.get("units") or {}).get(col, "")
             cr["direct_readable"].append({
-                "text": (f"{t.get('path')} 的 {col}：n={st.get('n')}，"
+                "text": (f"{sid} 的 {col}：n={st.get('n')}，"
                          f"min={fmt_num(st.get('min'))}，max={fmt_num(st.get('max'))}，"
                          f"mean={fmt_num(st.get('mean'))} {unit}".strip()),
-                "evidence": f"table={t.get('path')} column={col}",
+                "evidence": f"table={sid} column={col}",
+                "source_id": sid,
                 "confidence": 0.95,
             })
     # default cannot_determine

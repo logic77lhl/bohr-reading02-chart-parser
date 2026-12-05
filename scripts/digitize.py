@@ -579,15 +579,13 @@ def extract_panel(rgb: Any, panel_box: Dict[str, int], calib_x: Dict[str, Any],
     out: Dict[str, Any] = {"series": [], "bars": [], "markers": [], "peaks": [], "boxes": []}
     specs = dict(series_specs or {})
     if not specs:
-        # auto: top color clusters; only fall back to dark when the plot is
-        # essentially grayscale (avoids a spurious dark trace on colored plots)
+        # auto: top color clusters + dark
         from chart_core import color_clusters
         colors = color_clusters(rgb, panel_box, max_colors=5, min_count=30)
         for i, c in enumerate(colors):
             specs[f"series_{i + 1}"] = {"mode": "color", "rgb": c["rgb"], "tol": 55,
                                         "auto_color_count": c["count"]}
-        if not colors:
-            specs["dark_1"] = {"mode": "dark"}
+        specs["dark_1"] = {"mode": "dark"}
 
     # Bar charts: detect bars per series, and expose bar tops as a series.
     if chart_type in ("bar", "mixed"):

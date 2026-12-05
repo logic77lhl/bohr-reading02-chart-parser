@@ -224,9 +224,9 @@ def _table_column_match(name: str, description: str, analysis: Dict[str, Any]) -
             nc = _norm_col(col)
             if not nc:
                 continue
-            if nc == n or (len(n) >= 3 and (n in nc or nc in n)):
+            if nc == n or (len(n) >= 4 and (n in nc or nc in n)):
                 hits.append((t, col))
-            elif d and (nc in d or d in nc) and len(nc) >= 3:
+            elif d and len(nc) >= 4 and (nc in d or d in nc):
                 hits.append((t, col))
     if not hits:
         return None
@@ -246,15 +246,178 @@ def _table_column_match(name: str, description: str, analysis: Dict[str, Any]) -
     return out[0] if len(out) == 1 else out
 
 
+def _contract_status(analysis: Dict[str, Any]) -> str:
+    """Map the internal status to the case contract's status enum."""
+    s = str(analysis.get("status", "partial")).lower()
+    if s in ("ok", "success", "answered"):
+        return "answered"
+    if s in ("blocked", "unanswerable", "insufficient_evidence", "insufficient"):
+        return "insufficient_evidence"
+    if s in ("failed", "input_error", "error"):
+        return "input_error"
+    return "partial"
+
+
+def _source_id_from_text(text: str, analysis: Dict[str, Any]) -> str:
+    s = str(text or "")
+    m = re.search(r"\b([A-Za-z]{1,4}\d{1,6}[-_]P\d{1,6})\b", s)
+    if m:
+        return m.group(1)
+    m = re.search(r"([A-Za-z0-9_\-\.]+\.(?:png|jpg|jpeg|tif|tiff|csv|tsv|xlsx|json))", s)
+    if m:
+        return m.group(1)
+    return str(analysis.get("case_id", "case"))
+
+
+def _claims(analysis: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every key conclusion with kind/evidence/source_id/location."""
+    cr = analysis.get("chart_reading", {}) or {}
+    out: List[Dict[str, Any]] = []
+    for d in cr.get("direct_readable", []) or []:
+        ev = d.get("evidence", "")
+        out.append({
+            "kind": "direct_readable",
+            "text": d.get("text", ""),
+            "evidence": ev,
+            "source_id": d.get("source_id") or _source_id_from_text(ev, analysis),
+            "location": ev,
+            "quote": d.get("quote") or str(d.get("text", ""))[:200],
+            "confidence": d.get("confidence", 0.8),
+        })
+    for d in cr.get("inference", []) or []:
+        ev = d.get("basis", "")
+        out.append({
+            "kind": "inference",
+            "text": d.get("text", ""),
+            "evidence": ev,
+            "source_id": d.get("source_id") or _source_id_from_text(ev, analysis),
+            "location": ev,
+            "quote": str(d.get("basis", ""))[:200],
+            "confidence": d.get("confidence", 0.6),
+        })
+    for d in cr.get("cannot_determine", []) or []:
+        ev = d.get("why", "")
+        out.append({
+            "kind": "cannot_determine",
+            "text": d.get("item", ""),
+            "evidence": ev,
+            "source_id": d.get("source_id") or _source_id_from_text(ev, analysis),
+            "location": d.get("need", ""),
+            "quote": str(d.get("why", ""))[:200],
+            "confidence": 0.0,
+        })
+    for t in cr.get("tables", []) or []:
+        sid = t.get("source_id") or t.get("path", "")
+        out.append({
+            "kind": "table",
+            "text": f"{sid}: {t.get('n_rows', 0)} rows, columns {', '.join(t.get('columns', [])[:8])}",
+            "evidence": f"table={t.get('path')}",
+            "source_id": sid or _source_id_from_text(t.get("path", ""), analysis),
+            "location": f"table {sid}, header+rows",
+            "quote": str(t.get("caption", ""))[:200],
+            "confidence": 0.95,
+        })
+    for na in (analysis.get("scope", {}) or {}).get("not_applicable", []) or []:
+        if isinstance(na, dict):
+            out.append({
+                "kind": "not_applicable",
+                "text": na.get("reason", "no quantitative objects"),
+                "evidence": na.get("file", ""),
+                "source_id": na.get("source_id") or _source_id_from_text(na.get("file", ""), analysis),
+                "location": na.get("location", "image"),
+                "quote": str(na.get("reason", ""))[:200],
+                "confidence": 0.9,
+            })
+    if not out:
+        out.append({
+            "kind": "cannot_determine",
+            "text": "no readable quantitative claims",
+            "evidence": "pipeline produced no direct_readable/table claims",
+            "source_id": str(analysis.get("case_id", "case")),
+            "location": "result.json",
+            "confidence": 0.0,
+        })
+    return out
+
+
+def _build_result(analysis: Dict[str, Any]) -> Dict[str, Any]:
+    """Structured main result: keeps chart_reading fields and adds scope/images/tables."""
+    cr = dict(analysis.get("chart_reading", {}) or {})
+    cr.update({
+        "case_id": analysis.get("case_id"),
+        "task_instruction": analysis.get("task_instruction") or analysis.get("task"),
+        "source": analysis.get("source"),
+        "scope": analysis.get("scope"),
+        "images": analysis.get("images", []),
+        "tables": analysis.get("tables", cr.get("tables", [])),
+        "summary": analysis.get("summary") or _result_summary(analysis),
+    })
+    return cr
+
+
+def _result_summary(analysis: Dict[str, Any]) -> str:
+    cr = analysis.get("chart_reading", {}) or {}
+    parts = []
+    if cr.get("figure_type"):
+        parts.append(f"figure_type={cr.get('figure_type')}")
+    if cr.get("series"):
+        parts.append(f"series={len(cr['series'])}")
+    if cr.get("tables"):
+        parts.append(f"tables={len(cr['tables'])}")
+    if analysis.get("scope"):
+        sc = analysis["scope"]
+        parts.append(f"images={len(sc.get('covered_images', []))}/{len(sc.get('required_images', []))}")
+        parts.append(f"tables={len(sc.get('covered_tables', []))}/{len(sc.get('required_tables', []))}")
+    return "; ".join(parts) or "no quantitative result"
+
+
+def _uncertainties(analysis: Dict[str, Any]) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for u in analysis.get("uncertainty", []) or []:
+        if isinstance(u, dict):
+            out.append({
+                "item": u.get("what", "uncertainty"),
+                "kind": "uncertainty",
+                "why": u.get("why", ""),
+                "need": u.get("how_checked", ""),
+            })
+    for na in (analysis.get("scope", {}) or {}).get("not_applicable", []) or []:
+        if isinstance(na, dict):
+            out.append({
+                "item": na.get("file", ""),
+                "kind": "not_applicable",
+                "why": na.get("reason", ""),
+                "need": "no quantitative object in the supplied image",
+            })
+    for tid in (analysis.get("scope", {}) or {}).get("missing_tables", []) or []:
+        out.append({"item": tid, "kind": "missing_table",
+                    "why": "required literal table not found in material.json",
+                    "need": "provide the table or confirm it is not in scope"})
+    for img in (analysis.get("scope", {}) or {}).get("missing_images", []) or []:
+        out.append({"item": img, "kind": "missing_image",
+                    "why": "required image file not found",
+                    "need": "provide the image or confirm it is not in scope"})
+    if not out:
+        out.append({"item": "未报告/未说明项", "kind": "not_reported",
+                    "why": "图注或原表未给出误差、样本量或统计定义时，不臆测",
+                    "need": "图注/方法段/原表补充"})
+    return out
+
+
 def map_field(name: str, analysis: Dict[str, Any], description: str = "") -> Any:
     n = _norm(name)
     hint = _norm(name + " " + description)
     cr = analysis.get("chart_reading", {}) or {}
+    # 0) table-column match before generic rules: original tables are the
+    # source of truth for measured values.
+    col_match = _table_column_match(name, description, analysis)
+    if col_match is not None:
+        return col_match
     # direct ids
     if n in ("caseid", "id", "figureid", "chartid", "sampleid"):
         return analysis.get("case_id", "not_reported")
     if n in ("status", "runstatus", "state"):
-        return analysis.get("status", "partial")
+        return _contract_status(analysis)
     if n in ("charttype", "figuretype", "plottype", "graphtype", "type"):
         return cr.get("figure_type", "unknown")
     if n in ("panels", "subplots", "subfigures", "panelinfo"):
@@ -295,7 +458,9 @@ def map_field(name: str, analysis: Dict[str, Any], description: str = "") -> Any
         return {"x": cr.get("axes", {}).get("x", {}).get("unit", "unknown"),
                 "y": cr.get("axes", {}).get("y", {}).get("unit", "unknown")}
     if n in ("result", "results", "chartreading", "reading", "structuredresult"):
-        return cr
+        return _build_result(analysis)
+    if n in ("claims", "claim", "keyclaims", "assertions", "findingswithevidence"):
+        return _claims(analysis)
     if n in ("answers", "qa", "questions", "questionanswers", "qa_pairs"):
         q = analysis.get("task") or "图中显示什么？"
         direct = [d.get("text") for d in cr.get("direct_readable", [])]
@@ -326,7 +491,7 @@ def map_field(name: str, analysis: Dict[str, Any], description: str = "") -> Any
         return analysis.get("sources", [])
     if n in ("uncertainty", "uncertainties", "errors", "errorbudget", "uncertaintynotes",
              "limitations", "caveats"):
-        return analysis.get("uncertainty", [])
+        return _uncertainties(analysis)
     if n in ("sourcelocations", "locations", "evidencelocations", "provenance"):
         return analysis.get("sources", [])
     if n in ("changes", "changerecord", "changelog", "runlog"):
@@ -377,10 +542,6 @@ def map_field(name: str, analysis: Dict[str, Any], description: str = "") -> Any
         return analysis.get("uncertainty", [])
     if any(k in zh for k in ("状态", "运行")):
         return analysis.get("status", "partial")
-    # 2) if the field names a table column, return the original table values
-    col_match = _table_column_match(name, description, analysis)
-    if col_match is not None:
-        return col_match
     # unknown: give a structured, evidence-bearing summary instead of null
     return {
         "value": "not_reported",

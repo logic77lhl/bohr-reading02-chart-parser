@@ -384,6 +384,8 @@ def analyze_panel(rgb: Any, w: int, h: int, panel: Dict[str, int],
         "peaks": peaks,
         "overlay": rel_to(overlay_path, out_dir) if overlay_path else None,
         "axes_json": rel_to(os.path.join(pdir, "axes.json"), out_dir),
+        "x_ticks_px": ticks["x_ticks_px"],
+        "y_ticks_px": ticks["y_ticks_px"],
         "calibration_request": rel_to(os.path.join(pdir, "calibration_request.json"), out_dir),
         "axis_crops": {k: rel_to(v, out_dir) for k, v in crop_paths.items()},
         "calibration_confidence": {"x": _calib_confidence(cal_x), "y": _calib_confidence(cal_y)},
@@ -585,7 +587,8 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
                                         "how_checked": "os.path.exists"})
     images = [p for p in materials["images"] if os.path.exists(p)][:max_images]
     pdfs = [p for p in materials["pdfs"] if os.path.exists(p)]
-    tables = [p for p in materials["tables"] if os.path.exists(p)]
+    tables = [p for p in materials["tables"] if os.path.exists(p)
+              and os.path.basename(p).lower() != "material.json"]
 
     for pdf in pdfs:
         rendered = render_pdf(pdf, os.path.join(work_dir, "pdf", _slug(os.path.basename(pdf))))
@@ -607,6 +610,47 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
     all_tables: List[Dict[str, Any]] = []
     all_micro: List[Dict[str, Any]] = []
     scale_bar: Dict[str, Any] = {}
+    image_stats: Dict[str, Dict[str, Any]] = {}
+    photo_images: Dict[str, str] = {}
+
+    # ---------------------------------------------------------- organizer scope
+    scope_in = case.get("organizer_supplied_scope", {}) or {}
+    required_images: List[str] = []
+    for item in scope_in.get("required_actual_image_files", []) or []:
+        f = item.get("file") if isinstance(item, dict) else item
+        if f:
+            p = f if os.path.isabs(str(f)) else os.path.join(input_dir, str(f))
+            required_images.append(os.path.normpath(p))
+    for p in required_images:
+        if os.path.exists(p) and p not in images:
+            images.append(p)
+    required_tables = [str(x) for x in (scope_in.get("required_literal_source_table_ids") or [])]
+
+    # material.json: literal tables (C01-P003 etc.) live here, not in a CSV
+    material_files = [p for p in (materials.get("tables", []) + materials.get("texts", [])
+                                  + materials.get("other", []))
+                      if os.path.basename(p).lower() == "material.json"]
+    if not material_files:
+        mf = os.path.join(input_dir, "material.json")
+        if os.path.exists(mf):
+            material_files = [mf]
+    material_tables: List[Dict[str, Any]] = []
+    for mf in material_files:
+        try:
+            with open(mf, "r", encoding="utf-8-sig") as f:
+                mobj = json.load(f)
+            for t in tb.extract_tables_from_obj(mobj, mf):
+                summ = tb.summarize_table(t, max_rows_in_result=10000)
+                summ["path"] = rel_to(mf, input_dir) if os.path.isabs(mf) else mf
+                summ["source_id"] = t.get("source_id") or ""
+                summ["caption"] = t.get("caption") or ""
+                material_tables.append(summ)
+        except Exception as e:
+            all_uncertainty.append({"what": f"material.json parse failed: {mf}",
+                                    "why": str(e), "how_checked": "tables.extract_tables_from_obj"})
+    for t in material_tables:
+        all_tables.append(t)
+        all_artifacts.append(t.get("path", ""))
 
     for img_i, img in enumerate(images):
         stem = _slug(os.path.splitext(os.path.basename(img))[0]) or f"image{img_i+1}"
@@ -617,6 +661,50 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
         except Exception as e:
             all_uncertainty.append({"what": f"image unreadable: {img}", "why": str(e),
                                     "how_checked": "PIL open"})
+            continue
+        try:
+            if cc.np is not None:
+                _arr = cc.np.asarray(rgb)
+                _white = float((_arr.min(axis=2) > 235).mean())
+                _q = (_arr // 16).astype(cc.np.int32)
+                _packed = _q[..., 0] * 256 + _q[..., 1] * 16 + _q[..., 2]
+                _uniq = int(len(cc.np.unique(_packed[::4, ::4])))
+            else:
+                _white = 1.0
+                _uniq = 0
+        except Exception:
+            _white = 1.0
+            _uniq = 0
+        image_stats[img] = {"white_frac": _white, "unique_colors": _uniq, "w": w, "h": h}
+        # quick photo/schematic check: no real tick marks and not a clean white chart
+        try:
+            _gray = cc.to_gray(rgb, w, h)
+            _bin = cc.binary_dark(_gray)
+            _box = cc.find_plot_box(_bin, w, h)
+            _ticks = cc.find_ticks(_bin, _box, w, h) if _box else {"x_ticks_px": [], "y_ticks_px": []}
+            def _regular(ts):
+                ts = sorted(ts)
+                if len(ts) < 3:
+                    return False
+                ds = [b - a for a, b in zip(ts, ts[1:]) if b > a]
+                if not ds:
+                    return False
+                m = sum(ds) / len(ds)
+                if m <= 0:
+                    return False
+                sd = (sum((d - m) ** 2 for d in ds) / len(ds)) ** 0.5
+                return sd / m < 0.35
+            _has_ticks = (_regular(_ticks.get("x_ticks_px", []))
+                          or _regular(_ticks.get("y_ticks_px", [])))
+        except Exception:
+            _has_ticks = True
+        try:
+            _sb = dg.detect_scale_bar(rgb, w, h)
+        except Exception:
+            _sb = None
+        if not _has_ticks and not _sb and (_white < 0.65 or _uniq > 800):
+            photo_images[img] = ("no tick marks and not a clean white chart; "
+                                 "photo or schematic has no quantitative object in this image")
             continue
         gray = cc.to_gray(rgb, w, h)
         binary = cc.binary_dark(gray)
@@ -663,7 +751,9 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
             for s in pan.get("series", []):
                 s["image"] = pan["image"]
                 all_series.append(s)
-            all_peaks.extend(pan.get("peaks", []))
+            for p in pan.get("peaks", []):
+                p["image"] = pan["image"]
+                all_peaks.append(p)
             all_stats.extend(pan.get("bar_statistics", []))
             if pan.get("overlay"):
                 all_artifacts.append(pan["overlay"])
@@ -686,11 +776,18 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
             t = tb.read_table(tpath)
             summ = tb.summarize_table(t)
             summ["path"] = rel_to(tpath, input_dir) if os.path.isabs(tpath) else tpath
+            summ["source_id"] = os.path.splitext(os.path.basename(tpath))[0]
             all_tables.append(summ)
             all_artifacts.append(summ["path"])
         except Exception as e:
             all_uncertainty.append({"what": f"table read failed: {tpath}", "why": str(e),
                                     "how_checked": "tables.read_table"})
+    for t in all_tables:
+        all_sources.append({
+            "file": t.get("path"), "source_id": t.get("source_id"),
+            "what": "literal table", "rows": t.get("n_rows"),
+            "columns": t.get("columns", []), "units": t.get("units", {}),
+        })
     cross = []
     if all_series and all_tables:
         try:
@@ -699,10 +796,95 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
         except Exception:
             cross = []
 
+    # ---------------------------------------------------------- image/scope summary
+    images_summary: List[Dict[str, Any]] = []
+    not_applicable: List[Dict[str, Any]] = []
+    for img in images:
+        pans = [p for p in panels_out if p.get("image_path") == img]
+        rel = rel_to(img, input_dir) if os.path.isabs(img) else img
+        sid = os.path.basename(img)
+        if img in photo_images:
+            reason = photo_images[img]
+            not_applicable.append({"file": rel, "source_id": sid,
+                                   "reason": reason, "location": "whole image"})
+            images_summary.append({
+                "file": rel, "source_id": sid, "type": "photo_or_schematic",
+                "quantitative": False, "panels": [],
+                "not_applicable_reason": reason,
+            })
+            continue
+        if not pans:
+            images_summary.append({
+                "file": rel, "source_id": sid, "type": "unreadable",
+                "quantitative": False, "panels": [],
+                "not_applicable_reason": "image could not be analyzed",
+            })
+            continue
+        has_data = any(p.get("series") or p.get("bars") or p.get("peaks") for p in pans)
+        has_micro = any(m.get("n_objects", 0) > 0 for m in all_micro
+                        if any(m.get("panel") == p["panel"] for p in pans))
+        quant = bool(has_data or has_micro)
+        reason = None
+        if not quant:
+            reason = ("no axes/ticks/scale bar/data objects; "
+                      "photo or schematic has no quantitative object in this image")
+            not_applicable.append({"file": rel, "source_id": sid,
+                                   "reason": reason, "location": "whole image"})
+        first_axes = next((p.get("axes") for p in pans if p.get("axes")), {})
+        images_summary.append({
+            "file": rel, "source_id": sid,
+            "type": "chart" if has_data else ("microscopy" if has_micro else "photo_or_schematic"),
+            "quantitative": quant,
+            "panels": [p.get("panel") for p in pans],
+            "axes": first_axes,
+            "series": [s.get("name") for p in pans for s in p.get("series", [])],
+            "not_applicable_reason": reason,
+        })
+
+    for na in not_applicable:
+        all_sources.append({
+            "file": na.get("file"), "source_id": na.get("source_id"),
+            "what": "photo/schematic; not applicable",
+            "reason": na.get("reason"),
+        })
+
+    covered_image_paths = [p for p in required_images if os.path.exists(p)] if required_images else images
+    covered_images = [rel_to(p, input_dir) if os.path.isabs(p) else p for p in covered_image_paths]
+    missing_images = [rel_to(p, input_dir) if os.path.isabs(p) else p
+                      for p in required_images if not os.path.exists(p)]
+    covered_tables = [t.get("source_id") for t in all_tables if t.get("source_id")]
+    missing_tables = [tid for tid in required_tables if tid not in covered_tables]
+    scope = {
+        "required_images": [rel_to(p, input_dir) if os.path.isabs(p) else p for p in required_images],
+        "required_tables": required_tables,
+        "covered_images": covered_images,
+        "covered_tables": covered_tables,
+        "missing_images": missing_images,
+        "missing_tables": missing_tables,
+        "not_applicable": not_applicable,
+        "gaps": scope_in.get("unprovided_objects", ""),
+        "task": scope_in.get("task", ""),
+        "source_fidelity": scope_in.get("source_fidelity", ""),
+    }
+    if missing_images:
+        all_uncertainty.append({"what": "required images missing",
+                                "why": ", ".join(missing_images[:10]),
+                                "how_checked": "organizer_supplied_scope.required_actual_image_files"})
+    if missing_tables:
+        all_uncertainty.append({"what": "required literal tables missing",
+                                "why": ", ".join(missing_tables[:10]),
+                                "how_checked": "organizer_supplied_scope.required_literal_source_table_ids"})
+
     if len(panels_out) > 1:
         fig_type = "multi_panel"
     elif figure_types:
         fig_type = figure_types[0]
+    elif not_applicable and all_tables:
+        fig_type = "photo_or_schematic+table"
+    elif not_applicable:
+        fig_type = "photo_or_schematic"
+    elif all_tables:
+        fig_type = "table"
     else:
         fig_type = "unknown"
 
@@ -710,7 +892,12 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
         "case_id": case_id,
         "status": "partial",
         "task": task,
+        "task_instruction": case.get("task_instruction", task),
+        "source": case.get("source", {}),
         "caption": case.get("caption", ""),
+        "scope": scope,
+        "images": images_summary,
+        "tables": all_tables,
         "chart_reading": {
             "figure_type": fig_type,
             "panels": [{"id": p["panel"], "bbox_px": [p["panel_box"]["x0"], p["panel_box"]["y0"],
@@ -761,13 +948,16 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
             "how_checked": "回到原图核对 2-3 个刻度；见 axes.json 的 ticks_px/ticks_val。",
         })
 
-    if not images and not tables:
-        analysis["status"] = "blocked"
-        analysis["uncertainty"].append({"what": "no materials", "why": "no image/table found",
+    if not images and not tables and not material_tables:
+        analysis["status"] = "input_error"
+        analysis["uncertainty"].append({"what": "no materials", "why": "no image/table/material.json found",
                                         "how_checked": "discover_materials"})
-    elif not all_series and not all_tables and not all_micro:
+    elif missing_images or missing_tables:
         analysis["status"] = "partial"
-        analysis["uncertainty"].append({"what": "no data extracted", "why": "axes/calibration failed",
+    elif not all_series and not all_tables and not all_micro:
+        analysis["status"] = "insufficient_evidence"
+        analysis["uncertainty"].append({"what": "no quantitative data extracted",
+                                        "why": "no axes/ticks/data objects and no tables",
                                         "how_checked": "pipeline"})
     elif all_uncertainty and any("low confidence" in str(u.get("what", "")) for u in all_uncertainty):
         analysis["status"] = "partial"
@@ -788,13 +978,17 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
         "task": task,
         "confidence": analysis["confidence"],
     }
+    mapped: Dict[str, Any] = {}
     if case:
         try:
-            result.update(fill_contract(case, analysis))
+            mapped = fill_contract(case, analysis)
+            result.update(mapped)
         except Exception as e:
             result["contract_error"] = str(e)
     result["case_id"] = case_id
-    result["status"] = analysis["status"]
+    # keep the contract status enum when the case provides one
+    if "status" not in mapped:
+        result["status"] = analysis["status"]
     cc.save_json(os.path.join(out_dir, "result.json"), result)
 
     write_report(os.path.join(out_dir, "report.md"), analysis, result)
