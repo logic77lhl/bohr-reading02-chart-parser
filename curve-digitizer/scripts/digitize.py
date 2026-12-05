@@ -58,6 +58,23 @@ def _parse_box(text: str) -> Optional[Tuple[int, int, int, int]]:
     return parts[0], parts[1], parts[2], parts[3]
 
 
+def _parse_ticks(text: str) -> Tuple[List[float], List[float]]:
+    """解析 "0:120,2:248,4:376" → ([0,2,4], [120,248,376])。"""
+    vals: List[float] = []
+    pxs: List[float] = []
+    for part in text.replace(";", ",").split(","):
+        part = part.strip()
+        if ":" not in part:
+            continue
+        v, p = part.split(":", 1)
+        try:
+            vals.append(float(v))
+            pxs.append(float(p))
+        except ValueError:
+            continue
+    return vals, pxs
+
+
 def _apply_overrides(spec: Dict[str, Any], args: argparse.Namespace) -> None:
     x, y = spec["x"], spec["y"]
     if args.x_min is not None:
@@ -80,6 +97,17 @@ def _apply_overrides(spec: Dict[str, Any], args: argparse.Namespace) -> None:
         x["unit"] = args.x_unit
     if args.y_unit:
         y["unit"] = args.y_unit
+
+    if args.xticks:
+        vals, px = _parse_ticks(args.xticks)
+        if len(vals) >= 2 and len(vals) == len(px):
+            x["ticks"] = vals
+            x["tick_px"] = px
+    if args.yticks:
+        vals, px = _parse_ticks(args.yticks)
+        if len(vals) >= 2 and len(vals) == len(px):
+            y["ticks"] = vals
+            y["tick_px"] = px
 
     for item in args.color or []:
         if "=" not in item:
@@ -186,6 +214,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--x-unit", default=None)
     ap.add_argument("--y-unit", default=None)
     ap.add_argument("--color", action="append", help="name=#hex, repeatable")
+    ap.add_argument("--xticks", default=None,
+                    help="multimodal calibration for x: value:px,value:px,... (2+ points)")
+    ap.add_argument("--yticks", default=None,
+                    help="multimodal calibration for y: value:px,value:px,... (2+ points)")
     ap.add_argument("--diagnose", action="store_true", help="print detection evidence and exit")
     args = ap.parse_args(argv)
 

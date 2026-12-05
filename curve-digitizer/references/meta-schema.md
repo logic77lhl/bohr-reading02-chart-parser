@@ -122,3 +122,16 @@
 python scripts/digitize.py figure.png demo.json out/
 python scripts/validate.py out/
 ```
+
+## 8. 多模态标定（CLI，meta 没给像素位置时用）
+
+如果 meta 只有刻度值、没有像素位置，而你能看到图，可以直接把“值:像素”传进去：
+
+```bash
+python scripts/digitize.py figure.png demo.json out/ \
+  --xticks "0:120,10:760" \
+  --yticks "0:560,100:60"
+```
+
+两个点就能确定一条轴；轴范围仍取 meta 的 `min/max`，所以用图内部的刻度也可以。
+这对应 WebPlotDigitizer 的标定点思路，对扫描图、轻微旋转、坐标框不完整的图更稳。

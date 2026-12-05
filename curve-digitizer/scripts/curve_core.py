@@ -636,13 +636,18 @@ def build_axis_map(axis: Dict[str, Any], p_lo: float, p_hi: float,
             t = math.log10(max(v, 1e-12)) if scale == "log" else float(v)
             return float((t - b) / a) if a != 0 else p_lo
 
-        vals = np.asarray(ticks, dtype=float)
-        lo_v = float(np.min(vals))
-        hi_v = float(np.max(vals))
-        if scale == "log":
-            lo_v, hi_v = 10 ** lo_v, 10 ** hi_v
+        lo_v = axis.get("min")
+        hi_v = axis.get("max")
+        if lo_v is None or hi_v is None:
+            vals = np.asarray(ticks, dtype=float)
+            tmin = float(np.min(vals))
+            tmax = float(np.max(vals))
+            if scale == "log":
+                tmin, tmax = 10 ** tmin, 10 ** tmax
+            lo_v = tmin if lo_v is None else lo_v
+            hi_v = tmax if hi_v is None else hi_v
         return {"to_value": to_value, "to_px": to_px,
-                "min": lo_v, "max": hi_v,
+                "min": float(lo_v), "max": float(hi_v),
                 "scale": scale, "confidence": 0.95, "note": "ticks+px fit"}
 
     v0 = axis.get("min")

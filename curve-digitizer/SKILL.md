@@ -70,6 +70,28 @@ python scripts/digitize.py <图片> <meta.json> <输出目录> --diagnose
    调整后重跑。仍读不出就保留在 `uncertainties` 里，**不要补点**。
 7. **不要伪造**：没有像素证据的点一律不写；对数轴上的非正值不要硬塞。
 
+## 多模态标定（推荐，最稳）
+
+如果你能直接看到图片，**先做这一步，再运行脚本**：
+
+1. 读出横轴至少两个刻度值，以及它们在图片里的像素 x 坐标；
+   纵轴至少两个刻度值，以及像素 y 坐标。
+2. 用 `值:像素` 传给脚本（逗号分隔；2 个点就够，用图内部的刻度也可以）：
+
+```bash
+python scripts/digitize.py fig.png meta.json out/ \
+  --xticks "0:120,10:760" \
+  --yticks "0:560,100:60"
+```
+
+3. 轴范围仍以 meta 的 `min/max` 为准；meta 没给时，才用刻度值的最小/最大。
+4. 如果刻度也看不清，用 `--plot-box x0,y0,x1,y1` 指定绘图区，
+   再靠 meta 的 `min/max` 做映射。
+
+这是 WebPlotDigitizer 的“标定点 → 像素到数值”思路：两个点确定一条轴的线性映射，
+点越多越稳（脚本用最小二乘拟合）。对扫描图、轻微旋转、坐标框不完整的图，
+这比自动检测更可靠。
+
 ## 关键判断规则
 
 - **轴类型**：`linear` 直接线性映射；`log` 用 log10 映射（先裁掉 ≤0）；
@@ -88,6 +110,8 @@ python scripts/digitize.py <图片> <meta.json> <输出目录> --diagnose
 --tol 70                     # 颜色容差
 --type line|bar|scatter      # 覆盖 meta 里的图表类型
 --plot-box x0,y0,x1,y1       # 手动指定绘图区像素框
+--xticks 0:120,10:760        # 多模态标定：x 的 值:像素（2 个点起）
+--yticks 0:560,100:60        # 多模态标定：y 的 值:像素（2 个点起）
 --x-min/--x-max/--y-min/--y-max
 --x-scale/--y-scale linear|log|height_ratio
 --x-label/--y-label/--x-unit/--y-unit
