@@ -45,6 +45,18 @@ python scripts/digitize.py <图片> <meta.json> <输出目录> --diagnose
 | `result.json` | `{case_id, status, result, claims, uncertainties}`；`status` 取 `answered / partial / insufficient_evidence / input_error` |
 | `diagnostics.json` | 本次的像素框、轴范围、每系列方法与置信度（供复核，不参与评分） |
 
+## 评分硬性检查（交付前逐条核对）
+
+1. **`data.csv` 表头必须逐字是 `series,x,y`**，每个系列至少一行。
+2. **`figure.svg` 里所有文字必须是 `<text>`**：标题、轴名、刻度数字、图例。
+   曲线用 `<polyline>`，竖棒用 `<rect>`；**禁止** `<image>` 或 `data:image`。
+3. **刻度必须复用 meta.json 给出的刻度值**，不要自己生成“漂亮刻度”；
+   坐标轴范围用 meta 的 min/max。只有 meta 完全没给刻度时，才允许自动生成。
+4. **系列颜色和图表类型必须用 meta 给的值**，不要自行改色或改类型。
+5. **`result.json` 必须是 `{case_id, status, result, claims, uncertainties}`**，
+   `status` 只能是 `answered / partial / insufficient_evidence / input_error`。
+6. 读不出的点、重叠、遮挡、格式不支持，全部写进 `uncertainties`；**不要补点**。
+
 ## AI 工作流（按顺序执行）
 
 1. **读 meta.json**：列出 `x` / `y` 的 `min`、`max`、`scale`、`label`、`unit`，以及

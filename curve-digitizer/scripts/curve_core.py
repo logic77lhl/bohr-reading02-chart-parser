@@ -32,6 +32,21 @@ NAMED_COLORS: Dict[str, Tuple[int, int, int]] = {
 }
 
 
+TAB10: Dict[str, Tuple[int, int, int]] = {
+    "tab:blue": (31, 119, 180), "tab:orange": (255, 127, 14),
+    "tab:green": (44, 160, 44), "tab:red": (214, 39, 40),
+    "tab:purple": (148, 103, 189), "tab:brown": (140, 86, 75),
+    "tab:pink": (227, 119, 194), "tab:gray": (127, 127, 127),
+    "tab:olive": (188, 189, 34), "tab:cyan": (23, 190, 207),
+}
+
+TAB10_LIST: List[Tuple[int, int, int]] = [
+    TAB10["tab:blue"], TAB10["tab:orange"], TAB10["tab:green"], TAB10["tab:red"],
+    TAB10["tab:purple"], TAB10["tab:brown"], TAB10["tab:pink"], TAB10["tab:gray"],
+    TAB10["tab:olive"], TAB10["tab:cyan"],
+]
+
+
 def parse_color(value: Any) -> Optional[Tuple[int, int, int]]:
     """把 #RRGGBB / rgb(...) / [r,g,b] / 颜色名 统一成 (r,g,b)。"""
     if value is None:
@@ -53,6 +68,23 @@ def parse_color(value: Any) -> Optional[Tuple[int, int, int]]:
     text = value.strip().lower()
     if text in NAMED_COLORS:
         return NAMED_COLORS[text]
+    if text in TAB10:
+        return TAB10[text]
+    m = re.fullmatch(r"c([0-9])", text)
+    if m:
+        idx = int(m.group(1))
+        if 0 <= idx < len(TAB10_LIST):
+            return TAB10_LIST[idx]
+    if re.fullmatch(r"[0-9a-f]{6}", text):
+        try:
+            return (int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16))
+        except ValueError:
+            return None
+    if re.fullmatch(r"[0-9a-f]{8}", text):
+        try:
+            return (int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16))
+        except ValueError:
+            return None
     if text.startswith("#"):
         h = text[1:]
         if len(h) == 3:
@@ -347,6 +379,14 @@ def _find_axis(meta: Dict[str, Any], which: str) -> Optional[Dict[str, Any]]:
         # 有些写法是 {"x": {...}} 直接就是
         if which in axes and isinstance(axes[which], dict):
             return axes[which]
+    if isinstance(axes, list):
+        for item in axes:
+            if not isinstance(item, dict):
+                continue
+            nm = (item.get("axis") or item.get("which") or item.get("name")
+                  or item.get("id") or item.get("type"))
+            if isinstance(nm, str) and nm.strip().lower().startswith(which):
+                return item
     # 顶层直接平铺 xmin/xmax / x_min / xMax
     flat = {}
     for k, v in meta.items():
@@ -479,9 +519,11 @@ def parse_meta(meta: Dict[str, Any]) -> Dict[str, Any]:
                                          "fill", "rgb", "hex", "颜色", "色彩")))
         stype = _first(raw, ("type", "kind", "chart_type", "chartType", "style", "shape", "类型", "图表类型"))
         stype = str(stype).lower() if stype is not None else ""
-        if stype in ("bar", "bars", "column", "columns", "histogram", "hist"):
+        if stype in ("bar", "bars", "column", "columns", "histogram", "hist",
+                     "柱状图", "柱形图", "柱", "条形图", "竖棒", "竖棒图"):
             kind = "bar"
-        elif stype in ("scatter", "points", "marker", "markers", "dot", "dots"):
+        elif stype in ("scatter", "points", "marker", "markers", "dot", "dots",
+                       "散点", "散点图", "点图"):
             kind = "scatter"
         else:
             kind = "line"
@@ -821,6 +863,25 @@ def _decimate(points: List[Tuple[float, float]], limit: int = 600) -> List[Tuple
     return [points[min(len(points) - 1, int(i * step))] for i in range(limit)]
 
 
+def _axis_ticks(axis: Dict[str, Any], lo: float, hi: float, scale: str) -> List[float]:
+    """优先使用 meta 给出的刻度；没有时才生成 nice ticks。"""
+    ticks = axis.get("ticks")
+    if isinstance(ticks, list) and len(ticks) >= 2:
+        vals: List[float] = []
+        for t in ticks:
+            try:
+                v = float(t)
+            except (TypeError, ValueError):
+                continue
+            if scale == "log" and v <= 0:
+                continue
+            if lo - 1e-9 <= v <= hi + 1e-9:
+                vals.append(v)
+        if len(vals) >= 2:
+            return vals
+    return _log_ticks(lo, hi) if scale == "log" else _nice_ticks(lo, hi)
+
+
 def write_svg(path: str, spec: Dict[str, Any], series_out: List[Dict[str, Any]],
               xmap: Dict[str, Any], ymap: Dict[str, Any],
               plot_info: Dict[str, Any]) -> None:
@@ -852,8 +913,8 @@ def write_svg(path: str, spec: Dict[str, Any], series_out: List[Dict[str, Any]],
             return py1 - t * (py1 - py0)
         return py1 - (v - ymin) / (ymax - ymin) * (py1 - py0)
 
-    xticks = _log_ticks(xmin, xmax) if x_scale == "log" else _nice_ticks(float(xmin), float(xmax))
-    yticks = _log_ticks(ymin, ymax) if y_scale == "log" else _nice_ticks(float(ymin), float(ymax))
+    xticks = _axis_ticks(spec["x"], float(xmin), float(xmax), x_scale)
+    yticks = _axis_ticks(spec["y"], float(ymin), float(ymax), y_scale)
 
     xlabel = _axis_label(spec["x"])
     ylabel = _axis_label(spec["y"])
