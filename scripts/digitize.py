@@ -549,7 +549,7 @@ def detect_scale_bar(rgb: Any, w: int, h: int, dark: bool = False) -> Optional[D
         else:
             mask = a.min(axis=2) > 220
         best = None
-        for y in range(int(h * 0.55), h):
+        for y in range(int(h * 0.72), h):
             row = mask[y]
             if not row.any():
                 continue
@@ -559,7 +559,15 @@ def detect_scale_bar(rgb: Any, w: int, h: int, dark: bool = False) -> Optional[D
             ends = np.where(d == -1)[0] - 1
             for s, e in zip(starts, ends):
                 length = int(e - s + 1)
-                if length >= max(12, int(w * 0.04)):
+                if max(12, int(w * 0.03)) <= length <= int(w * 0.30):
+                    # a real scale bar is an isolated segment; a white
+                    # background row would be mostly bar and must be rejected
+                    try:
+                        row_frac = float(mask[y].mean())
+                    except Exception:
+                        row_frac = 1.0
+                    if row_frac > 0.5:
+                        continue
                     if best is None or length > best["length_px"]:
                         best = {"x0_px": int(s), "x1_px": int(e), "y_px": int(y),
                                 "length_px": length}

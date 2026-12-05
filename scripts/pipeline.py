@@ -681,6 +681,12 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
             _gray = cc.to_gray(rgb, w, h)
             _bin = cc.binary_dark(_gray)
             _box = cc.find_plot_box(_bin, w, h)
+            if _box:
+                _area_frac = ((_box.get("right_x", 0) - _box.get("left_x", 0))
+                              * (_box.get("bottom_y", 0) - _box.get("top_y", 0))
+                              / max(1.0, float(w * h)))
+            else:
+                _area_frac = 0.0
             _ticks = cc.find_ticks(_bin, _box, w, h) if _box else {"x_ticks_px": [], "y_ticks_px": []}
             def _regular(ts):
                 ts = sorted(ts)
@@ -702,8 +708,8 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
             _sb = dg.detect_scale_bar(rgb, w, h)
         except Exception:
             _sb = None
-        if not _has_ticks and not _sb and (_white < 0.65 or _uniq > 800):
-            photo_images[img] = ("no tick marks and not a clean white chart; "
+        if not _has_ticks and not _sb and (_area_frac < 0.10 or _white < 0.65 or _uniq > 800):
+            photo_images[img] = ("no regular tick marks and no large plot box; "
                                  "photo or schematic has no quantitative object in this image")
             continue
         gray = cc.to_gray(rgb, w, h)
