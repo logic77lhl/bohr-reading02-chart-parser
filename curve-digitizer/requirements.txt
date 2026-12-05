@@ -1,0 +1,4 @@
+# Runtime dependencies for curve-image-digitizer.
+# Pillow for image IO, numpy for pixel masks. Nothing else is required.
+Pillow>=9.0
+numpy>=1.21
