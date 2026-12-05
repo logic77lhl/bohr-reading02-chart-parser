@@ -1089,7 +1089,7 @@ def build_result(spec: Dict[str, Any], series_out: List[Dict[str, Any]],
     if not out_series:
         status = "partial"
 
-    return {
+    payload = {
         "case_id": spec.get("case_id") or os.path.splitext(os.path.basename(image_path))[0],
         "status": status,
         "result": {
@@ -1128,3 +1128,8 @@ def build_result(spec: Dict[str, Any], series_out: List[Dict[str, Any]],
         ],
         "uncertainties": uncertainties,
     }
+    # 兼容两种 judge：嵌套在 result 里，或直接读顶层
+    payload["series"] = payload["result"]["series"]
+    payload["axes"] = payload["result"]["axes"]
+    payload["outputs"] = payload["result"]["outputs"]
+    return payload
