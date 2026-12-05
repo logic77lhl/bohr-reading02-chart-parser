@@ -251,6 +251,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--tol", type=int, default=70, help="color tolerance (default 70)")
     ap.add_argument("--type", choices=["line", "bar", "scatter"], default=None)
     ap.add_argument("--plot-box", default=None, help="x0,y0,x1,y1 in pixels")
+    ap.add_argument("--deskew", choices=["off", "auto"], default="auto",
+                    help="auto-estimate a small rotation and correct it (default: auto)")
+    ap.add_argument("--rotate", type=float, default=None,
+                    help="explicit rotation angle in degrees (counter-clockwise)")
     ap.add_argument("--x-min", type=float, default=None)
     ap.add_argument("--x-max", type=float, default=None)
     ap.add_argument("--y-min", type=float, default=None)
@@ -277,6 +281,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     spec = core.parse_meta(meta)
     _apply_overrides(spec, args)
 
+    inverted = False
+    if core.is_dark_background(rgb):
+        inverted = True
+        rgb = 255 - rgb
+        for s in spec["series"]:
+            c = s.get("color")
+            if c:
+                s["orig_color"] = tuple(int(v) for v in c)
+                s["color"] = tuple(255 - int(v) for v in c)
+
+    angle: Optional[float] = None
+    if args.rotate is not None:
+        angle = float(args.rotate)
+    elif args.deskew == "auto":
+        angle = core.estimate_skew(rgb)
+    if angle is not None and abs(angle) >= 0.25:
+        rgb = core.rotate_rgb(rgb, angle)
+
     box_override = _parse_box(args.plot_box) if args.plot_box else None
     if box_override is not None:
         x0, y0, x1, y1 = box_override
@@ -291,10 +313,29 @@ def main(argv: Optional[List[str]] = None) -> int:
     series_spec = list(spec["series"])
     if not series_spec:
         series_spec = _auto_colors(rgb, box)
+        if inverted:
+            for s in series_spec:
+                c = s.get("color")
+                if c:
+                    s["orig_color"] = tuple(255 - int(v) for v in c)
         spec["series"] = series_spec
 
     os.makedirs(args.outdir, exist_ok=True)
     uncertainties: List[Dict[str, Any]] = []
+    if inverted:
+        uncertainties.append({
+            "kind": "dark_background",
+            "text": "Input has a dark background; it was inverted for extraction. "
+                    "figure.svg uses the original series colors.",
+            "severity": "low",
+        })
+    if angle is not None and abs(angle) >= 0.25:
+        uncertainties.append({
+            "kind": "deskew",
+            "text": f"Image was rotated by {angle:+.1f} degrees before extraction "
+                    f"to align the axes.",
+            "severity": "low",
+        })
 
     if box.get("confidence", 1.0) < 0.6:
         uncertainties.append({
@@ -335,7 +376,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             pts = [(p["x"], p["y"]) for p in core.extract_points_from_data(s)]
             if pts:
                 series_out.append({"name": s["name"], "type": s.get("type", "line"),
-                                   "color": _hex(s.get("color")), "points": pts,
+                                   "color": _hex(s.get("orig_color") or s.get("color")), "points": pts,
                                    "confidence": 1.0, "method": "meta_data"})
                 continue
 
@@ -391,7 +432,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 })
 
         if pts:
-            series_out.append({"name": s["name"], "type": kind, "color": _hex(s.get("color")),
+            series_out.append({"name": s["name"], "type": kind, "color": _hex(s.get("orig_color") or s.get("color")),
                                "points": pts, "confidence": conf, "method": method,
                                "valid_columns": res.get("valid_columns")})
 

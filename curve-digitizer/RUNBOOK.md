@@ -49,6 +49,8 @@ python scripts/validate.py /app/output
 | 刻度位置不准 | `--xticks "值:像素,..." --yticks "值:像素,..."` |
 | 抗锯齿/压缩 | `--tol 90` |
 | 颜色太浅 | `--tol 40` |
+| 图像轻微旋转/扫描 | `--deskew auto`（默认已开） |
+| 暗色背景 | 自动处理，无需参数 |
 
 ## 5. 硬性要求（不要违反）
 

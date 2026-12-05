@@ -120,6 +120,47 @@ def color_mask(sub: np.ndarray, color: Sequence[int], tol: int) -> np.ndarray:
 
 # ------------------------------------------------------------------ image
 
+def rotate_rgb(rgb: np.ndarray, angle: float) -> np.ndarray:
+    img = Image.fromarray(rgb)
+    rot = img.rotate(float(angle), resample=Image.BICUBIC, expand=False,
+                     fillcolor=(255, 255, 255))
+    return np.asarray(rot.convert("RGB"), dtype=np.uint8)
+
+
+def estimate_skew(rgb: np.ndarray, max_angle: float = 5.0, step: float = 0.5) -> float:
+    """用坐标轴脊线的长度找最佳纠偏角（度）。0 表示不需要旋转。"""
+    img = Image.fromarray(rgb)
+    best_angle, best_score = 0.0, -1.0
+    for a in np.arange(-max_angle, max_angle + 1e-9, step):
+        rot = img.rotate(float(a), resample=Image.BILINEAR, expand=False,
+                         fillcolor=(255, 255, 255))
+        arr = np.asarray(rot.convert("RGB"))
+        gray = arr.mean(axis=2)
+        spread = arr.max(axis=2).astype(np.int16) - arr.min(axis=2).astype(np.int16)
+        dark = (gray < 150.0) & (spread < 50)
+        h, w = dark.shape
+        row_best = max((_best_run(dark[y])[0] for y in range(0, h, 3)), default=0)
+        col_best = max((_best_run(dark[:, x])[0] for x in range(0, w, 3)), default=0)
+        score = row_best + col_best
+        if score > best_score:
+            best_score, best_angle = score, float(a)
+    return best_angle
+
+
+def is_dark_background(rgb: np.ndarray, border: int = 8) -> bool:
+    """用图像边框像素判断是否为暗色背景。"""
+    h, w = rgb.shape[:2]
+    b = max(1, min(border, h // 4, w // 4))
+    samples = np.concatenate([
+        rgb[:b, :, :].reshape(-1, 3),
+        rgb[-b:, :, :].reshape(-1, 3),
+        rgb[:, :b, :].reshape(-1, 3),
+        rgb[:, -b:, :].reshape(-1, 3),
+    ]).astype(np.float32)
+    lum = samples.mean(axis=1)
+    return float(np.median(lum)) < 110.0
+
+
 def load_rgb(path: str) -> np.ndarray:
     img = Image.open(path)
     if img.mode not in ("RGB", "RGBA"):
@@ -431,6 +472,13 @@ def parse_axis(obj: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         mx = rng[1] if mx is None else mx
 
     def _num(v: Any) -> Optional[float]:
+        if isinstance(v, dict):
+            v = _first(v, ("value", "v", "val", "number", "amount"))
+        if isinstance(v, str):
+            s = v.strip().replace(",", "")
+            m = re.search(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?", s)
+            if m:
+                v = m.group(0)
         try:
             f = float(v)
             if math.isfinite(f):
@@ -445,7 +493,8 @@ def parse_axis(obj: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     scale = _first(obj, _SCALE_KEYS)
     if isinstance(scale, str):
         s = scale.lower()
-        if s in ("log", "log10", "logarithmic", "log_y", "logy", "对数", "对数轴"):
+        if s in ("log", "log10", "logarithmic", "log_y", "logy", "对数", "对数轴",
+                 "ln", "log2", "natural_log", "log_e"):
             out["scale"] = "log"
         elif s in ("height_ratio", "relative", "proportion", "proportional", "normalized",
                    "fraction", "高度比例", "相对", "归一化"):
@@ -465,9 +514,25 @@ def parse_axis(obj: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     ticks = _first(obj, _TICKS_KEYS)
     if isinstance(ticks, dict):
         tick_px_inside = _first(ticks, ("px", "pixels", "positions", "tick_px", "位置"))
-        ticks = _first(ticks, ("values", "labels", "tick", "?")) or []
-        if isinstance(tick_px_inside, list):
-            out["tick_px"] = tick_px_inside
+        mapped = _first(ticks, ("values", "labels", "tick", "值"))
+        if mapped is None:
+            # 可能是 {值: 像素} 的映射
+            mv: List[float] = []
+            mp: List[float] = []
+            for k, v in ticks.items():
+                vv = _num(k)
+                pp = _num(v)
+                if vv is not None and pp is not None:
+                    mv.append(vv)
+                    mp.append(pp)
+            if len(mv) >= 2:
+                out["ticks"] = mv
+                out["tick_px"] = mp
+            ticks = []
+        else:
+            ticks = mapped
+            if isinstance(tick_px_inside, list):
+                out["tick_px"] = tick_px_inside
     if isinstance(ticks, list) and ticks:
         vals: List[float] = []
         pxs: List[float] = []
@@ -475,6 +540,13 @@ def parse_axis(obj: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             if isinstance(t, dict):
                 v = _num(_first(t, ("value", "v", "val", "tick", "label")))
                 p = _num(_first(t, ("px", "pixel", "x", "y", "pos", "position")))
+                if v is not None:
+                    vals.append(v)
+                if p is not None:
+                    pxs.append(p)
+            elif isinstance(t, (list, tuple)) and len(t) >= 2:
+                v = _num(t[0])
+                p = _num(t[1])
                 if v is not None:
                     vals.append(v)
                 if p is not None:
@@ -555,7 +627,7 @@ def parse_meta(meta: Dict[str, Any]) -> Dict[str, Any]:
             "name": str(name) if name is not None else f"series_{i + 1}",
             "color": color,
             "type": kind,
-            "data": data if isinstance(data, list) else None,
+            "data": data if isinstance(data, (list, dict)) else None,
             "raw": raw,
         })
     return {
@@ -703,6 +775,18 @@ def _series_present(spec: Dict[str, Any]) -> bool:
 
 def extract_points_from_data(spec: Dict[str, Any]) -> List[Dict[str, float]]:
     data = spec.get("data")
+    if isinstance(data, dict):
+        xs = data.get("x") or data.get("X")
+        ys = data.get("y") or data.get("Y")
+        if isinstance(xs, list) and isinstance(ys, list) and len(xs) == len(ys):
+            pts = []
+            for a, b in zip(xs, ys):
+                try:
+                    pts.append({"x": float(a), "y": float(b)})
+                except (TypeError, ValueError):
+                    continue
+            return pts
+        return []
     if not isinstance(data, list):
         return []
     pts: List[Dict[str, float]] = []
