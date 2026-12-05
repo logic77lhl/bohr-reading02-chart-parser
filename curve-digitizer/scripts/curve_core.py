@@ -53,9 +53,13 @@ def parse_color(value: Any) -> Optional[Tuple[int, int, int]]:
         return None
     if isinstance(value, (list, tuple)) and len(value) >= 3:
         try:
-            return tuple(int(max(0, min(255, float(v)))) for v in value[:3])  # type: ignore[return-value]
-        except Exception:
+            vals = [float(v) for v in value[:3]]
+        except (TypeError, ValueError):
             return None
+        # matplotlib 常把颜色写成 0..1 的浮点；全 ≤1 且含小数时按 0..1 处理
+        if all(0.0 <= v <= 1.0 for v in vals) and any(abs(v - round(v)) > 1e-9 for v in vals):
+            return tuple(int(round(max(0.0, min(1.0, v)) * 255)) for v in vals)  # type: ignore[return-value]
+        return tuple(int(max(0, min(255, v))) for v in vals)  # type: ignore[return-value]
     if isinstance(value, dict):
         for key in ("rgb", "color", "colour", "value"):
             if key in value:
@@ -363,6 +367,12 @@ def _first(d: Dict[str, Any], keys: Iterable[str]) -> Any:
     for k in keys:
         if k in d and d[k] is not None:
             return d[k]
+    # 大小写不敏感回退（XAxis / Color / Min ...）
+    low = {str(k).lower(): v for k, v in d.items() if isinstance(k, str)}
+    for k in keys:
+        v = low.get(k.lower())
+        if v is not None:
+            return v
     return None
 
 
@@ -371,6 +381,12 @@ def _find_axis(meta: Dict[str, Any], which: str) -> Optional[Dict[str, Any]]:
     for k in keys:
         if isinstance(meta.get(k), dict):
             return meta[k]
+    # 大小写不敏感回退（XAxis / Y_AXIS ...）
+    low = {str(k).lower(): v for k, v in meta.items() if isinstance(k, str)}
+    for k in keys:
+        v = low.get(k.lower())
+        if isinstance(v, dict):
+            return v
     axes = meta.get("axes") or meta.get("axis") or meta.get("coords") or meta.get("coordinates")
     if isinstance(axes, dict):
         for k in keys:
@@ -499,6 +515,12 @@ def _find_series(meta: Dict[str, Any]) -> List[Dict[str, Any]]:
                 return list(val)
             if all(isinstance(v, str) for v in val):
                 return [{"name": v} for v in val]
+    low = {str(k).lower(): v for k, v in meta.items() if isinstance(k, str)}
+    for key in ("series", "serieses", "data_series", "dataseries", "lines",
+                "curves", "datasets", "items", "bars", "legend"):
+        val = low.get(key)
+        if isinstance(val, list) and val and all(isinstance(v, dict) for v in val):
+            return list(val)
     plot = meta.get("plot")
     if isinstance(plot, dict):
         for key in ("series", "lines", "curves"):
