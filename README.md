@@ -126,11 +126,13 @@ examples/                      最小示例、自检报告、合成图基准、A
 本 Skill 会：
 
 - 从 `organizer_supplied_scope` 读取必做图片与必做原表 ID；
-- 从 `material.json` 递归解析全部字面表（`columns/rows`、`header/data`、markdown 表）；
+- 从 `material.json` 递归解析全部字面表（`columns/rows`、`header/data`、列式、markdown、HTML `<table>`），并把父级段落 ID 传给子表；
+- 每个表输出 `source_id`、`paragraph_id`、全部行、列统计和分组统计 `group_stats`（只对已报告数字做算术）；
 - 把照片/示意图中无可定量对象的部分标为 `not_applicable`，不硬拟合曲线；
-- 输出 `claims[]`（含 `source_id`/`location`/`quote`）与 `uncertainties[]`；
-- 用 `status` 的四个契约值，而不是内部的 `ok/failed`。
+- 把只有图注、没给像素的图列进 `scope.unprovided_figures`，明确是缺口而不是任务；
+- 输出 `claims[]`（含 `source_id`/`paragraph_id`/`location`/`quote`）与 `uncertainties[]`；
+- 用 `status` 的四个契约值，而不是内部的 `ok/failed`；契约字段不会被同名表列覆盖。
 
 ## 版本
 
-Skill 1.0.0。`scripts/*.py` 内 `__version__` 与本文一致。
+Skill 1.1.0。`scripts/*.py` 内 `__version__` 与本文一致。

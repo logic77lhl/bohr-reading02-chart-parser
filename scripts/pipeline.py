@@ -34,7 +34,7 @@ import interpret as it
 import tables as tb
 from contract import contract_fields, discover_materials, fill_contract, load_case
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 
 # ---------------------------------------------------------------- helpers
@@ -83,7 +83,13 @@ def _axis_labels_from_ocr(text: str) -> List[float]:
 
 
 def _pair_labels_to_ticks(ticks: Sequence[int], labels: Sequence[float]) -> Tuple[List[int], List[float]]:
-    """Pair OCR numbers to tick positions in order."""
+    """Pair OCR numbers to tick positions in order.
+
+    When OCR returns more numbers than ticks (axis titles, exponents), keep one
+    evenly spaced label per tick instead of duplicating labels across ticks.
+    When it returns fewer, keep only the evenly spaced tick positions that have
+    a label, so every pair is real.
+    """
     ticks = list(ticks)
     labels = list(labels)
     if not ticks or not labels:
@@ -91,11 +97,36 @@ def _pair_labels_to_ticks(ticks: Sequence[int], labels: Sequence[float]) -> Tupl
     if len(labels) == len(ticks):
         return ticks, labels
     if len(labels) > len(ticks):
-        idx = [round(i * (len(labels) - 1) / max(1, len(ticks) - 1)) for i in range(len(ticks))]
-        return ticks, [labels[i] for i in idx]
-    if len(labels) == 1:
-        return [ticks[0]], [labels[0]]
-    return [ticks[0], ticks[-1]], [labels[0], labels[-1]]
+        t_n, l_n = len(ticks), len(labels)
+        if t_n == 1:
+            return [ticks[0]], [labels[0]]
+        idx = [round(j * (l_n - 1) / max(1, t_n - 1)) for j in range(t_n)]
+        pairs = list(zip(ticks, [labels[i] for i in idx]))
+    else:
+        l_n, t_n = len(labels), len(ticks)
+        if l_n == 1:
+            return [ticks[0]], [labels[0]]
+        idx = [round(j * (t_n - 1) / max(1, l_n - 1)) for j in range(l_n)]
+        pairs = list(zip([ticks[i] for i in idx], labels))
+    # drop repeated values so the fit is not degenerate
+    px_out, val_out = [], []
+    for px, val in pairs:
+        if val_out and val == val_out[-1]:
+            continue
+        px_out.append(px)
+        val_out.append(val)
+    return px_out, val_out
+
+
+def _ocr_best(path: str, psms: Sequence[int] = (6, 11)) -> str:
+    """Try a couple of page-segmentation modes; keep the richest numeric read."""
+    best, best_n = "", -1
+    for psm in psms:
+        txt = cc.ocr_image(path, psm=psm) or ""
+        n = len(cc.parse_numbers(txt))
+        if n > best_n:
+            best_n, best = n, txt
+    return best
 
 
 def _axis_crop_regions(box: Dict[str, Any], w: int, h: int) -> Dict[str, Dict[str, int]]:
@@ -137,9 +168,20 @@ def _calib_from_override(override: Dict[str, Any], axis: str = "x") -> Optional[
     return None
 
 
+def _monotonic(vals: Sequence[float]) -> bool:
+    if len(vals) < 2:
+        return True
+    inc = all(b >= a for a, b in zip(vals, vals[1:]))
+    dec = all(b <= a for a, b in zip(vals, vals[1:]))
+    return inc or dec
+
+
 def _auto_calib(ticks_px: Sequence[int], labels: Sequence[float], unit: str = "unknown") -> Dict[str, Any]:
     px, val = _pair_labels_to_ticks(ticks_px, labels)
-    if len(px) >= 2:
+    if len(px) >= 2 and not _monotonic(val) and _monotonic(list(reversed(val))):
+        # axis labels read bottom-up (common for y axes)
+        val = list(reversed(val))
+    if len(px) >= 2 and _monotonic(val):
         typ = cc.axis_type_from_ticks(px, val)
         log = typ.get("type") == "log"
         cal = cc.calibrate_axis(px, val, log=log)
@@ -219,8 +261,8 @@ def analyze_panel(rgb: Any, w: int, h: int, panel: Dict[str, int],
         p = os.path.join(pdir, f"{name}.png")
         cc.save_crop(p, rgb, cb)
         crop_paths[name] = p
-    x_ocr = cc.ocr_image(crop_paths["x_labels"], psm=6) if "x_labels" in crop_paths else ""
-    y_ocr = cc.ocr_image(crop_paths["y_labels"], psm=6) if "y_labels" in crop_paths else ""
+    x_ocr = _ocr_best(crop_paths["x_labels"]) if "x_labels" in crop_paths else ""
+    y_ocr = _ocr_best(crop_paths["y_labels"]) if "y_labels" in crop_paths else ""
     legend_ocr = cc.ocr_image(crop_paths["legend"], psm=6) if "legend" in crop_paths else ""
     x_labels = _axis_labels_from_ocr(x_ocr)
     y_labels = _axis_labels_from_ocr(y_ocr)
@@ -254,6 +296,7 @@ def analyze_panel(rgb: Any, w: int, h: int, panel: Dict[str, int],
         s["panel"] = panel_id
         s["unit_x"] = cal_x.get("unit", "unknown")
         s["unit_y"] = cal_y.get("unit", "unknown")
+        s["calibration_source"] = {"x": cal_x.get("source"), "y": cal_y.get("source")}
         s["calibration"] = {"x": _calib_public(cal_x), "y": _calib_public(cal_y)}
         pts = s.get("points", [])
         s["trend"] = it.trend_for_series({"points": pts})
@@ -635,15 +678,21 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
         if os.path.exists(mf):
             material_files = [mf]
     material_tables: List[Dict[str, Any]] = []
+    unprovided_figures: List[Dict[str, Any]] = []
     for mf in material_files:
         try:
             with open(mf, "r", encoding="utf-8-sig") as f:
                 mobj = json.load(f)
+            try:
+                unprovided_figures.extend(tb.find_unprovided_figures(mobj))
+            except Exception:
+                pass
             for t in tb.extract_tables_from_obj(mobj, mf):
                 summ = tb.summarize_table(t, max_rows_in_result=10000)
                 summ["path"] = rel_to(mf, input_dir) if os.path.isabs(mf) else mf
-                summ["source_id"] = t.get("source_id") or ""
-                summ["caption"] = t.get("caption") or ""
+                summ["source_id"] = (t.get("source_id") or t.get("paragraph_id")
+                                     or summ.get("source_id") or "")
+                summ["caption"] = t.get("caption") or summ.get("caption") or ""
                 material_tables.append(summ)
         except Exception as e:
             all_uncertainty.append({"what": f"material.json parse failed: {mf}",
@@ -708,7 +757,9 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
             _sb = dg.detect_scale_bar(rgb, w, h)
         except Exception:
             _sb = None
-        if not _has_ticks and not _sb and (_area_frac < 0.10 or _white < 0.65 or _uniq > 800):
+        if not _has_ticks and not _sb and (
+                _white < 0.60 or _uniq > 1200
+                or (_area_frac < 0.10 and _white < 0.75 and _uniq < 600)):
             photo_images[img] = ("no regular tick marks and no large plot box; "
                                  "photo or schematic has no quantitative object in this image")
             continue
@@ -859,7 +910,18 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
     missing_images = [rel_to(p, input_dir) if os.path.isabs(p) else p
                       for p in required_images if not os.path.exists(p)]
     covered_tables = [t.get("source_id") for t in all_tables if t.get("source_id")]
-    missing_tables = [tid for tid in required_tables if tid not in covered_tables]
+    _norm_id = lambda x: str(x or "").strip().upper()
+    _covered = {_norm_id(x) for x in covered_tables}
+    missing_tables = [tid for tid in required_tables if _norm_id(tid) not in _covered]
+    # caption-only figures named in the paper but without supplied pixels
+    _seen_fig = set()
+    unprovided: List[Dict[str, Any]] = []
+    for f in unprovided_figures:
+        key = f.get("figure_id") or f.get("caption")
+        if key in _seen_fig:
+            continue
+        _seen_fig.add(key)
+        unprovided.append(f)
     scope = {
         "required_images": [rel_to(p, input_dir) if os.path.isabs(p) else p for p in required_images],
         "required_tables": required_tables,
@@ -868,6 +930,7 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
         "missing_images": missing_images,
         "missing_tables": missing_tables,
         "not_applicable": not_applicable,
+        "unprovided_figures": unprovided,
         "gaps": scope_in.get("unprovided_objects", ""),
         "task": scope_in.get("task", ""),
         "source_fidelity": scope_in.get("source_fidelity", ""),
@@ -880,6 +943,13 @@ def run(case_path: Optional[str], image_path: Optional[str], work_dir: str, out_
         all_uncertainty.append({"what": "required literal tables missing",
                                 "why": ", ".join(missing_tables[:10]),
                                 "how_checked": "organizer_supplied_scope.required_literal_source_table_ids"})
+    if unprovided:
+        all_uncertainty.append({
+            "what": "caption-only figures without supplied pixels",
+            "why": "; ".join(f"{f.get('figure_id') or 'figure'}: {f.get('caption', '')[:80]}"
+                             for f in unprovided[:8]),
+            "how_checked": "material.json figure captions with no image file; listed as gaps, not reconstructed",
+        })
 
     if len(panels_out) > 1:
         fig_type = "multi_panel"
@@ -1085,13 +1155,44 @@ def main(argv: List[str]) -> int:
         out = run(a.case, a.image, a.work, a.out, reuse=a.reuse)
     except Exception as e:
         ensure_dir(a.out)
+        # Emit a contract-valid object even when analysis crashes. The status
+        # enum is fixed by the runtime contract (answered|partial|
+        # insufficient_evidence|input_error) — never emit "failed".
+        cid = os.path.splitext(os.path.basename(a.case or a.image or "case"))[0]
+        try:
+            if a.case and os.path.exists(a.case):
+                with open(a.case, "r", encoding="utf-8-sig") as f:
+                    _c = json.load(f)
+                if isinstance(_c, dict) and _c.get("case_id"):
+                    cid = str(_c.get("case_id"))
+        except Exception:
+            pass
+        _why = f"{type(e).__name__}: {e}"
         fail = {
-            "case_id": os.path.splitext(os.path.basename(a.case or a.image or "case"))[0],
-            "status": "failed",
-            "error": f"{type(e).__name__}: {e}",
-            "uncertainty": [{"what": "pipeline crashed", "why": str(e),
-                             "how_checked": "see traceback"}],
-            "changes": [{"at": now_iso(), "what": "pipeline crashed", "status": "failed"}],
+            "case_id": cid,
+            "status": "input_error",
+            "result": {
+                "case_id": cid,
+                "task_instruction": "",
+                "source": {},
+                "summary": "pipeline crashed before producing a reading; see uncertainties",
+                "error": _why,
+            },
+            "claims": [{
+                "kind": "input_error",
+                "text": "输入材料无法解析，未产生任何读数。",
+                "evidence": _why,
+                "source_id": cid,
+                "location": "case input",
+                "quote": _why[:200],
+                "confidence": 0.0,
+            }],
+            "uncertainties": [{
+                "what": "pipeline crashed",
+                "why": _why,
+                "how_checked": "python traceback; no measurements were produced",
+                "action": "treat as input_error and re-run after fixing the report",
+            }],
         }
         cc.save_json(os.path.join(a.out, "result.json"), fail)
         print(json.dumps(fail, ensure_ascii=False, indent=2))

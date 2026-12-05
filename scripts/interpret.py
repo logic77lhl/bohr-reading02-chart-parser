@@ -74,6 +74,7 @@ def make_reading(analysis: Dict[str, Any]) -> Dict[str, Any]:
     cr.setdefault("scale_bar", {})
 
     # trend per series
+    _norm_reported = set()
     for s in cr["series"]:
         t = s.get("trend") or {}
         if not t or t.get("n", 0) == 0:
@@ -82,6 +83,30 @@ def make_reading(analysis: Dict[str, Any]) -> Dict[str, Any]:
         if t.get("n", 0) >= 3 and s.get("method") != "bar_top":
             unit_x = s.get("unit_x") or cr.get("axes", {}).get("x", {}).get("unit", "unknown")
             unit_y = s.get("unit_y") or cr.get("axes", {}).get("y", {}).get("unit", "unknown")
+            csrc = s.get("calibration_source") or {}
+            normalized = ("fallback_normalized" in (csrc.get("x"), csrc.get("y")))
+            _img_key = s.get("image") or s.get("panel") or s.get("name")
+            if normalized:
+                # Axis ticks were not read: report normalized plot coordinates,
+                # explicitly not physical values, instead of inventing numbers.
+                cr["direct_readable"].append({
+                    "text": (f"{s.get('name')}：刻度未识别，只能给出绘图区归一化坐标 "
+                             f"x {fmt_num(t['first']['x'])}→{fmt_num(t['last']['x'])}，"
+                             f"y {fmt_num(t['first']['y'])}→{fmt_num(t['last']['y'])}；"
+                             f"这些不是物理量，需读刻度后重跑。"),
+                    "evidence": f"series={s.get('name')}, csv={s.get('csv')}, calibration=fallback_normalized",
+                    "source_id": s.get("image") or s.get("csv"),
+                    "confidence": 0.3,
+                    "normalized_only": True,
+                })
+                if _img_key not in _norm_reported:
+                    cr["cannot_determine"].append({
+                        "item": f"{_img_key} 的绝对数值与单位",
+                        "why": "轴刻度标签未识别，像素只能映射到 0–1 归一化坐标。",
+                        "need": "读 axis_crops 的刻度数字后写 calib_override.json 重跑",
+                    })
+                    _norm_reported.add(_img_key)
+                continue
             cr["direct_readable"].append({
                 "text": (f"{s.get('name')}：{fmt_num(t['first']['y'])} → {fmt_num(t['last']['y'])} "
                          f"{unit_y}（x 从 {fmt_num(t['first']['x'])} 到 {fmt_num(t['last']['x'])} {unit_x}）；"
@@ -152,8 +177,9 @@ def make_reading(analysis: Dict[str, Any]) -> Dict[str, Any]:
         cr["direct_readable"].append({
             "text": (f"原表 {sid}：{t.get('n_rows')} 行，列 {', '.join(t.get('columns', [])[:8])}"
                      + (" ..." if len(t.get("columns", [])) > 8 else "")),
-            "evidence": f"table={sid} path={t.get('path')}",
+            "evidence": f"table={sid} path={t.get('path')} paragraph={t.get('paragraph_id')}",
             "source_id": sid,
+            "paragraph_id": t.get("paragraph_id") or sid,
             "confidence": 0.95,
         })
         for col, st in list((t.get("column_stats") or {}).items())[:10]:
@@ -162,12 +188,15 @@ def make_reading(analysis: Dict[str, Any]) -> Dict[str, Any]:
                 "text": (f"{sid} 的 {col}：n={st.get('n')}，"
                          f"min={fmt_num(st.get('min'))}，max={fmt_num(st.get('max'))}，"
                          f"mean={fmt_num(st.get('mean'))} {unit}".strip()),
-                "evidence": f"table={sid} column={col}",
+                "evidence": f"table={sid} column={col} paragraph={t.get('paragraph_id')}",
                 "source_id": sid,
+                "paragraph_id": t.get("paragraph_id") or sid,
                 "confidence": 0.95,
             })
-    # default cannot_determine
-    if not cr["cannot_determine"]:
+    # Default chart uncertainty: only meaningful when a quantitative chart
+    # (series/peaks) was actually read. A photo/schematic or a table-only
+    # case has no marks/error bars, so this claim would be false there.
+    if not cr["cannot_determine"] and (cr.get("series") or cr.get("peaks")):
         cr["cannot_determine"].append({
             "item": "误差线/显著性的统计定义",
             "why": "图中只能看到标记或误差线，图注/方法段未提供 SD/SEM/CI 或检验方法。",

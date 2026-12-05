@@ -21,7 +21,9 @@ TEXT_EXTS = {".txt", ".md", ".json", ".yaml", ".yml"}
 
 
 def load_case(path: str) -> Dict[str, Any]:
-    with open(path, "r", encoding="utf-8") as f:
+    # utf-8-sig tolerates a byte-order mark from Windows editors / shell
+    # redirects, which would otherwise abort the whole run.
+    with open(path, "r", encoding="utf-8-sig") as f:
         obj = json.load(f)
     if not isinstance(obj, dict):
         return {"case_id": os.path.splitext(os.path.basename(path))[0], "raw": obj}
@@ -209,6 +211,17 @@ def _norm_col(name: str) -> str:
     return _norm(s)
 
 
+# Contract fields whose meaning is fixed by the runtime contract. A table
+# column must never hijack these (e.g. a "Status" column would otherwise
+# replace the required answered|partial|... enum).
+_RESERVED_FIELDS = {
+    "caseid", "id", "status", "runstatus", "state", "result", "results",
+    "claims", "claim", "uncertainties", "uncertainty", "evidence", "sources",
+    "changes", "artifacts", "summary", "images", "scope", "tables", "task",
+    "taskinstruction", "question", "prompt", "confidence", "chartreading",
+}
+
+
 def _table_column_match(name: str, description: str, analysis: Dict[str, Any]) -> Optional[Any]:
     """If the contract field names a table column, return that column with units/evidence."""
     tables = (analysis.get("chart_reading", {}) or {}).get("tables", []) or []
@@ -216,6 +229,12 @@ def _table_column_match(name: str, description: str, analysis: Dict[str, Any]) -
         return None
     n = _norm_col(name)
     d = _norm_col(description)
+    if n in _RESERVED_FIELDS:
+        return None
+    # Only very short descriptions are treated as column hints; long prose
+    # descriptions would match almost any column by accident.
+    if len(d) > 40:
+        d = ""
     hits = []
     for t in tables:
         if not isinstance(t, dict):
@@ -280,6 +299,7 @@ def _claims(analysis: Dict[str, Any]) -> List[Dict[str, Any]]:
             "text": d.get("text", ""),
             "evidence": ev,
             "source_id": d.get("source_id") or _source_id_from_text(ev, analysis),
+            "paragraph_id": d.get("paragraph_id") or "",
             "location": ev,
             "quote": d.get("quote") or str(d.get("text", ""))[:200],
             "confidence": d.get("confidence", 0.8),
@@ -306,17 +326,47 @@ def _claims(analysis: Dict[str, Any]) -> List[Dict[str, Any]]:
             "quote": str(d.get("why", ""))[:200],
             "confidence": 0.0,
         })
+    _stat_claims = 0
     for t in cr.get("tables", []) or []:
         sid = t.get("source_id") or t.get("path", "")
+        pid = t.get("paragraph_id") or sid
+        ptext = str(t.get("paragraph_text") or "").strip()
+        quote = ptext[:200] if ptext else str(t.get("caption", ""))[:200]
         out.append({
             "kind": "table",
             "text": f"{sid}: {t.get('n_rows', 0)} rows, columns {', '.join(t.get('columns', [])[:8])}",
-            "evidence": f"table={t.get('path')}",
+            "evidence": f"table={t.get('path')} paragraph={pid}",
             "source_id": sid or _source_id_from_text(t.get("path", ""), analysis),
-            "location": f"table {sid}, header+rows",
-            "quote": str(t.get("caption", ""))[:200],
+            "paragraph_id": pid,
+            "location": f"paragraph {pid} / table {sid}, header+rows",
+            "quote": quote,
             "confidence": 0.95,
         })
+        # Descriptive per-group statistics computed only from reported cells.
+        for g in (t.get("group_stats") or [])[:4]:
+            for col, st in list((g.get("stats") or {}).items())[:2]:
+                if _stat_claims >= 8:
+                    break
+                if int(st.get("n", 0)) > 1:
+                    stat_txt = (f"mean={st.get('mean')}, sd={st.get('sd')}, "
+                                f"range [{st.get('min')}, {st.get('max')}]")
+                    stat_quote = f"n={st.get('n')}; mean={st.get('mean')}; sd={st.get('sd')}"
+                else:
+                    stat_txt = f"reported value={st.get('mean')}"
+                    stat_quote = f"n=1; value={st.get('mean')}"
+                out.append({
+                    "kind": "table_statistic",
+                    "text": (f"{sid}: {g.get('group_column')}="
+                             f"{g.get('group')} (n={st.get('n')}), "
+                             f"{col} {stat_txt}"),
+                    "evidence": f"table={t.get('path')} group={g.get('group_column')}={g.get('group')} column={col}",
+                    "source_id": sid or _source_id_from_text(t.get("path", ""), analysis),
+                    "paragraph_id": pid,
+                    "location": f"table {sid}, group {g.get('group_column')}={g.get('group')}, column {col}",
+                    "quote": f"{g.get('group_column')}={g.get('group')}; {col}; {stat_quote}",
+                    "confidence": 0.9,
+                })
+                _stat_claims += 1
     for na in (analysis.get("scope", {}) or {}).get("not_applicable", []) or []:
         if isinstance(na, dict):
             out.append({
@@ -343,6 +393,20 @@ def _claims(analysis: Dict[str, Any]) -> List[Dict[str, Any]]:
 def _build_result(analysis: Dict[str, Any]) -> Dict[str, Any]:
     """Structured main result: keeps chart_reading fields and adds scope/images/tables."""
     cr = dict(analysis.get("chart_reading", {}) or {})
+    tbl_analysis = []
+    for t in (analysis.get("tables") or [])[:50]:
+        if not isinstance(t, dict):
+            continue
+        tbl_analysis.append({
+            "source_id": t.get("source_id") or t.get("paragraph_id") or "",
+            "paragraph_id": t.get("paragraph_id") or t.get("source_id") or "",
+            "caption": t.get("caption", ""),
+            "n_rows": t.get("n_rows", 0),
+            "columns": t.get("columns", []),
+            "units": t.get("units", {}),
+            "column_stats": t.get("column_stats", {}),
+            "group_stats": t.get("group_stats", []),
+        })
     cr.update({
         "case_id": analysis.get("case_id"),
         "task_instruction": analysis.get("task_instruction") or analysis.get("task"),
@@ -350,6 +414,7 @@ def _build_result(analysis: Dict[str, Any]) -> Dict[str, Any]:
         "scope": analysis.get("scope"),
         "images": analysis.get("images", []),
         "tables": analysis.get("tables", cr.get("tables", [])),
+        "table_analysis": tbl_analysis,
         "summary": analysis.get("summary") or _result_summary(analysis),
     })
     return cr
@@ -408,11 +473,6 @@ def map_field(name: str, analysis: Dict[str, Any], description: str = "") -> Any
     n = _norm(name)
     hint = _norm(name + " " + description)
     cr = analysis.get("chart_reading", {}) or {}
-    # 0) table-column match before generic rules: original tables are the
-    # source of truth for measured values.
-    col_match = _table_column_match(name, description, analysis)
-    if col_match is not None:
-        return col_match
     # direct ids
     if n in ("caseid", "id", "figureid", "chartid", "sampleid"):
         return analysis.get("case_id", "not_reported")
@@ -542,6 +602,11 @@ def map_field(name: str, analysis: Dict[str, Any], description: str = "") -> Any
         return analysis.get("uncertainty", [])
     if any(k in zh for k in ("状态", "运行")):
         return analysis.get("status", "partial")
+    # Unknown field: if it names an original table column, return that column
+    # with units and per-row evidence instead of a null placeholder.
+    col_match = _table_column_match(name, description, analysis)
+    if col_match is not None:
+        return col_match
     # unknown: give a structured, evidence-bearing summary instead of null
     return {
         "value": "not_reported",

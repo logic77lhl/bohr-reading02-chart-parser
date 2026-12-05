@@ -307,7 +307,7 @@ $PY "$SKILL_DIR"/scripts/validate.py /app/output/result.json --case /input/case.
 | `scripts/pipeline.py` | **入口**：case.json → 面板/标定/取数/契约/result.json/自检 |
 | `scripts/chart_core.py` | 图像 IO、二值化、轴线/刻度、OCR 包装、面板切分、标定 |
 | `scripts/digitize.py` | 曲线/散点/柱/箱/误差线/峰/比例尺提取 |
-| `scripts/tables.py` | CSV/TSV/XLSX/JSON 表格读取与图-表交叉核对 |
+| `scripts/tables.py` | CSV/TSV/XLSX/JSON 表格；`material.json` 内的 columns/rows、列式、markdown、HTML 表与段落 ID 继承；分组统计 |
 | `scripts/contract.py` | `output_contract` 解析与字段映射 |
 | `scripts/interpret.py` | 趋势、统计、峰、显微分布、三类陈述生成 |
 | `scripts/validate.py` | 契约/证据/CSV/数值自检 |
@@ -335,7 +335,7 @@ $PY "$SKILL_DIR"/scripts/validate.py /app/output/result.json --case /input/case.
 - 推荐：`numpy`（加速）、`scipy`（峰检测/拟合）、`pandas` + `openpyxl`（表格）、`pytesseract` + 系统 `tesseract`（刻度 OCR）。
 - 全部可选依赖都有降级：没有 numpy 用纯 Python 列表；没有 scipy 用局部极大；没有 pandas 用 csv；没有 OCR 就让 Agent 读刻度 crop。
 - 不依赖网络、不调用外部 API、不写作者个人路径。
-- 版本：Skill 1.0.0；脚本内 `__version__` 与 README 一致。
+- 版本：Skill 1.1.0；脚本内 `__version__` 与 README 一致。
 
 ---
 
@@ -402,23 +402,34 @@ $PY "$SKILL_DIR"/scripts/pipeline.py --case /input/case.json --work /app/work --
 
 - `organizer_supplied_scope.required_actual_image_files` 列出必做图片；
 - `organizer_supplied_scope.required_literal_source_table_ids` 列出必做原表（如 `C01-P003`）；
-- 原表通常在 `material.json`，不是 CSV；`tables.extract_tables_from_obj()` 会递归找 `columns/rows`、`header/data`、markdown 表；
-- 每个表必须有 `source_id`（原表 ID），`result.tables[]` 保留全部行（最多 10000 行）；
-- `scope.covered_tables` / `missing_tables` 明确列出覆盖与缺口。
+- 原表通常在 `material.json`，不是 CSV；`tables.extract_tables_from_obj()` 会递归找：
+  `columns/rows`、`header/data`、列式 `{col: [..]}`、markdown 表、HTML `<table>`；
+- 表可以嵌在段落对象里（`{"paragraph_id": "C01-P003", "text": "...", "table": {...}}`）。
+  脚本把最近的父级 `id`/`paragraph_id` 传给子表，**不会因为嵌套而丢掉原表 ID**；
+- 每个表必须有 `source_id`（原表 ID）与 `paragraph_id`，`result.tables[]` 保留全部行（最多 10000 行）；
+- `result.table_analysis[]` 给出每表的列统计与分组统计 `group_stats`（按类别列分组，n/mean/sd/min/max，只对表中已报告的数字做算术，无插值）；
+- `scope.covered_tables` / `missing_tables` 明确列出覆盖与缺口（ID 大小写不敏感）。
 
 ### 13.2 照片/示意图
 
 - 照片、剖视示意、流程图没有坐标轴/刻度/比例尺/数据对象时，`result.images[].quantitative=false`、`type="photo_or_schematic"`，并写入 `scope.not_applicable`；
 - **不要**从照片里硬拟合曲线/峰/坐标轴；这属于编造数据；
 - 只有存在规则刻度、比例尺、柱/线/峰等数据对象时，才走取数流程；
-- 照片/示意图的结论只能写“图中可见的结构/相对位置”，不能写数值尺寸。
+- 照片/示意图的结论只能写“图中可见的结构/相对位置”，不能写数值尺寸；
+- 论文里有图注、但 `organizer_supplied_scope` 没给像素的图，写进 `result.scope.unprovided_figures`（图注 + `caption only; no pixels supplied`），并记入 `uncertainties`，**不构造**其曲线、误差线或原数据。
 
 ### 13.3 `claims` 的 `source_id` 与 `location`
 
 - 图：`source_id` = 图片文件名（如 `C01-fig1.png`）；`location` = `panel a / x_px=… / y_px=…` 或 `whole image`；
-- 表：`source_id` = 原表 ID（如 `C01-P003`）；`location` = `table C01-P003, header+rows` 或具体行列；
+- 表：`source_id` = 原表 ID（如 `C01-P003`），`paragraph_id` 同步填写；`location` = `paragraph C01-P003 / table C01-P003, header+rows`；`quote` 优先取该段原文短引文，没有段落文本时用表题；
+- 表内统计：`kind="table_statistic"`，`text` 写明分组、n、mean、sd、范围，`location` 指到分组与列；n=1 时只报 `reported value`，不报 sd=0；
 - 无法判断：`kind="cannot_determine"`，`source_id` 指向相关图/表，`location` 写缺什么；
-- 不适用：`kind="not_applicable"`，`source_id` 指向照片/示意图。
+- 不适用：`kind="not_applicable"`，`source_id` 指向照片/示意图；
+- 刻度未识别、只得到 0–1 归一化坐标时，`text` 明确写“不是物理量”，并同时写入 `cannot_determine`，不把归一化值当读数。
+
+### 13.5 契约字段优先级（不要被表列劫持）
+
+`case_id` / `status` / `result` / `claims` / `uncertainties` / `evidence` / `sources` 等字段的语义由运行时契约固定。即使原表里有一列叫 `Status`、`Result`，也**不能用该列覆盖契约字段**；表列匹配只用于契约里没有固定语义的未知字段。`status` 始终是 `answered|partial|insufficient_evidence|input_error` 之一。
 
 ### 13.4 状态判定
 
@@ -430,4 +441,6 @@ $PY "$SKILL_DIR"/scripts/pipeline.py --case /input/case.json --work /app/work --
 | `case.json`/材料缺失或格式错误，无法开始 | `input_error` |
 
 `status != answered` 时，`uncertainties` 必须非空。
+
+> 对齐官方 `completion` 口径：`partial` 只表示**已给对象尚未解析完**；只在论文文字里有图注、未给像素的图（`unprovided_figures`）只是缺口记录，**不**因此降级为 `partial`。所有 required 图片与原表都解析完成后即 `answered`，同时仍在 `uncertainties`/`cannot_determine` 里如实列出未报告的误差、单位与冲突。
 
