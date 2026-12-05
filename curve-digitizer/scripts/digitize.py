@@ -195,7 +195,55 @@ def _points_from_bars(bars: List[Dict[str, Any]], xmap: Dict[str, Any],
     return pts
 
 
+def _auto_inputs() -> Optional[List[str]]:
+    """没有参数时自动找 /input 下的图片和 meta（平台 case.json 多种写法）。"""
+    for cp in ("/input/case.json", "/input/task.json", "case.json"):
+        if not os.path.exists(cp):
+            continue
+        try:
+            case = json.load(open(cp, "r", encoding="utf-8-sig"))
+        except Exception:
+            continue
+        if not isinstance(case, dict):
+            continue
+        img = case.get("image") or case.get("image_path") or case.get("figure")
+        meta = case.get("meta") or case.get("meta_path") or case.get("meta_json")
+        out = (case.get("output_root") or case.get("out") or case.get("output")
+               or case.get("output_dir") or "/app/output")
+        files = case.get("input_files")
+        if isinstance(files, list):
+            for item in files:
+                p = item.get("path") if isinstance(item, dict) else str(item)
+                if not isinstance(p, str):
+                    continue
+                low = p.lower()
+                if img is None and low.endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp")):
+                    img = p
+                if meta is None and "meta" in low and low.endswith(".json"):
+                    meta = p
+        if img:
+            return [str(img), str(meta) if meta else "", str(out)]
+
+    for root in ("/input", "."):
+        if not os.path.isdir(root):
+            continue
+        names = sorted(os.listdir(root))
+        img = next((os.path.join(root, n) for n in names
+                    if n.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp"))), None)
+        meta = next((os.path.join(root, n) for n in names
+                     if "meta" in n.lower() and n.lower().endswith(".json")), None)
+        if img:
+            return [img, meta or "", "/app/output" if root == "/input" else "output"]
+    return None
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv:
+        auto = _auto_inputs()
+        if auto:
+            argv = auto
     ap = argparse.ArgumentParser(description="curve digitizer")
     ap.add_argument("image")
     ap.add_argument("meta")

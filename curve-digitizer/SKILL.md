@@ -30,6 +30,14 @@ description: |
 python scripts/digitize.py <图片> <meta.json> <输出目录>
 ```
 
+没有任何参数时也会自动找 `/input` 下的图片和 `meta.json`：
+
+```bash
+python digitize.py
+```
+
+最短执行路径、校验命令和排错表见 `RUNBOOK.md`。
+
 先看检测证据（不写文件，只打印）：
 
 ```bash
