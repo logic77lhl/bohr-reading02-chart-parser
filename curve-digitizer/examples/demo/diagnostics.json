@@ -1,0 +1,52 @@
+{
+  "image": "C:\\Users\\54351\\AppData\\Local\\Temp\\curve-selftest-xmbkr03b\\linear_full\\figure.png",
+  "meta": "C:\\Users\\54351\\AppData\\Local\\Temp\\curve-selftest-xmbkr03b\\linear_full\\meta.json",
+  "plot_box": {
+    "x0": 120,
+    "y0": 60,
+    "x1": 760,
+    "y1": 560,
+    "source": "spines",
+    "confidence": 0.9
+  },
+  "axes": {
+    "x": {
+      "min": 0.0,
+      "max": 10.0,
+      "scale": "linear",
+      "confidence": 0.85,
+      "note": ""
+    },
+    "y": {
+      "min": 0.0,
+      "max": 100.0,
+      "scale": "linear",
+      "confidence": 0.85,
+      "note": ""
+    }
+  },
+  "series": [
+    {
+      "name": "A",
+      "type": "line",
+      "color": "#1f77b4",
+      "method": "color_trace",
+      "n": 641,
+      "confidence": 1.0,
+      "fit": 1.0,
+      "tol": 70
+    },
+    {
+      "name": "B",
+      "type": "line",
+      "color": "#d62728",
+      "method": "color_trace",
+      "n": 641,
+      "confidence": 1.0,
+      "fit": 1.0,
+      "tol": 70
+    }
+  ],
+  "rows": 1282,
+  "uncertainties": []
+}

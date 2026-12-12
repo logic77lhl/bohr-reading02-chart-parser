@@ -76,6 +76,10 @@
 | 浅色 + 0–1 浮点颜色 | 黄/蓝，颜色写成 `[r,g,b]` 0–1 | RMSE 0.078 / 0.051 |
 | JPG 质量 80 | 抗锯齿图转 JPG | RMSE 0.243 / 0.098 |
 
+**实际产物**：`examples/demo/` 里有这个 Skill 实际跑出来的 `data.csv`、`figure.svg`、
+`result.json`、`meta.json` 和 `diagnostics.json`（合成案例，不是隐藏测试）。
+本地自检分 `score_proxy.py` = **98.5**，`series_fit = 1.0`。
+
 **输出契约自检**（`validate.py`）：
 - `data.csv` 表头严格为 `series,x,y`，有数据行；
 - `figure.svg` 含 `<text>`，不含 `<image>`/`data:image`，有折线或矩形；

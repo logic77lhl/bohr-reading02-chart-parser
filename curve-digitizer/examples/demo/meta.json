@@ -1,0 +1,43 @@
+{
+  "case_id": "syn-linear",
+  "x": {
+    "min": 0,
+    "max": 10,
+    "label": "Time",
+    "unit": "s",
+    "ticks": [
+      0,
+      2,
+      4,
+      6,
+      8,
+      10
+    ]
+  },
+  "y": {
+    "min": 0,
+    "max": 100,
+    "label": "Signal",
+    "unit": "mV",
+    "ticks": [
+      0,
+      20,
+      40,
+      60,
+      80,
+      100
+    ]
+  },
+  "series": [
+    {
+      "name": "A",
+      "color": "#1f77b4",
+      "type": "line"
+    },
+    {
+      "name": "B",
+      "color": "#d62728",
+      "type": "line"
+    }
+  ]
+}

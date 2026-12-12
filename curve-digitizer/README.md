@@ -43,6 +43,9 @@ python scripts/validate.py out/   # 输出契约检查
 ```
 SKILL.md                 入口（AI 读取）
 SUBMISSION.md            好任务 / 好作品 / 好效果
+SELF_REPORT.md           本地实测与限制（不是平台分）
+RUNBOOK.md               给执行 AI 的最短路径
+examples/demo/           一次实际运行的产物（CSV/SVG/JSON）
 digitize.py              根目录入口（转发到 scripts/digitize.py）
 scripts/curve_core.py    引擎
 scripts/digitize.py      固定 CLI
